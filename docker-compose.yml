@@ -1,0 +1,21 @@
+services:
+  sindean-postgres:
+    image: postgres:16-alpine
+    container_name: sindean_erp_pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sindean}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sindean_dev_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-sindean_erp}
+    ports:
+      - "127.0.0.1:5439:5432"
+    volumes:
+      - sindean_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sindean -d sindean_erp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sindean_pg_data:

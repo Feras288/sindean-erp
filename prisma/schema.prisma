@@ -1,0 +1,3024 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MesStage {
+  ORDER_CONFIRMED
+  EXTRUSION
+  CNC_MACHINING
+  LASER_QC
+  PACKAGING
+  DISPATCHED
+  INSTALLED
+}
+
+enum UserRole {
+  FACTORY_MANAGER
+  PRODUCTION_MANAGER
+  COORDINATOR
+  SALES_REP
+  STATION_WORKER
+  DISTRIBUTOR
+  CUSTOMER
+}
+
+model User {
+  id                  String         @id @default(cuid())
+  email               String         @unique
+  phone               String         @unique // Normalized E.164 +9665XXXXXXXX
+  fullName            String
+  organization        String?
+  role                UserRole
+  passwordHash        String
+  isActive            Boolean        @default(true)
+  failedLoginAttempts Int            @default(0)
+  lockedUntil         DateTime?
+  lastLoginAt         DateTime?
+  auditLogs           AuthAuditLog[]
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  @@index([role])
+}
+
+model LoginThrottle {
+  key            String    @id
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  updatedAt      DateTime  @updatedAt
+}
+
+model AuthAuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  identifier String
+  eventType  String
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt(sort: Desc)])
+  @@index([identifier])
+}
+
+enum CommercialOrderStatus {
+  DRAFT
+  SUBMITTED
+  IN_REVIEW
+  CORRECTION_REQUIRED
+  AWAITING_APPROVAL
+  APPROVED
+  IN_PRODUCTION
+  READY
+  DELIVERED
+  REJECTED
+  CANCELLED
+}
+
+enum FactoryStation {
+  CLADDING
+  CUTTING
+  AUTO_LINE
+  FRAMES
+  PACKAGING
+  QUALITY_CHECK
+}
+
+enum DoorUnitStatus {
+  WAITING_PRODUCTION
+  IN_STATION
+  QUEUED_NEXT
+  ON_HOLD
+  REWORK
+  READY
+  DELIVERED
+}
+
+model CommercialOrder {
+  id                  String                @id @default(cuid())
+  orderCode           String                @unique
+  customerName        String
+  distributorName     String?
+  salesRepName        String
+  city                String
+  status              CommercialOrderStatus
+  priority            String                @default("normal") // normal | high | urgent
+  totalDoors          Int
+  subtotalHalala      Int
+  vatHalala           Int
+  grandTotalHalala    Int
+  specsComplete       Boolean               @default(true)
+  missingRequirements String?
+  reviewNotes         String?
+  submittedAt         DateTime              @default(now())
+  approvedAt          DateTime?
+  approvedBy          String?
+  plannedDeliveryDate DateTime
+  lines               CommercialOrderLine[]
+  doorUnits           DoorUnit[]
+  payments            PaymentCollection[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+}
+
+model CommercialOrderLine {
+  id              String          @id @default(cuid())
+  orderId         String
+  order           CommercialOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  modelCode       String          // FLAT, LINE-H, GLASS-S
+  modelNameAr     String
+  colorNameAr     String
+  colorCode       String
+  widthMm         Int
+  heightMm        Int
+  thicknessMm     Int             @default(45)
+  accessoriesAr   String
+  quantity        Int
+  unitPriceHalala Int
+  doorUnits       DoorUnit[]
+
+  @@index([orderId])
+}
+
+model DoorUnit {
+  id                 String              @id @default(cuid())
+  doorCode           String              @unique
+  orderId            String
+  order              CommercialOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lineId             String
+  line               CommercialOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  currentStation     FactoryStation
+  status             DoorUnitStatus
+  holdReason         String?
+  holdSince          DateTime?
+  holdResolutionNote String?
+  reworkCount        Int                 @default(0)
+  plannedDueAt       DateTime
+  lastActivityAt     DateTime            @default(now())
+  qualityRecords     QualityRecord[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  @@index([orderId])
+  @@index([currentStation, status])
+}
+
+model QualityRecord {
+  id              String         @id @default(cuid())
+  recordCode      String         @unique
+  doorUnitId      String
+  doorUnit        DoorUnit       @relation(fields: [doorUnitId], references: [id], onDelete: Cascade)
+  orderCode       String
+  station         FactoryStation
+  decision        String         // PASS | REWORK | REJECT
+  defectSummaryAr String
+  inspectorName   String
+  createdAt       DateTime       @default(now())
+
+  @@index([decision, createdAt(sort: Desc)])
+}
+
+model PaymentCollection {
+  id                String          @id @default(cuid())
+  collectionRef     String          @unique
+  orderId           String
+  order             CommercialOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  salesRepName      String
+  customerName      String
+  amountHalala      Int
+  vatIncludedHalala Int
+  paymentMethod     String
+  status            String          @default("PENDING_CONFIRMATION") // PENDING_CONFIRMATION | CONFIRMED
+  recordedAt        DateTime        @default(now())
+  confirmedAt       DateTime?
+  confirmedBy       String?
+  receiptReference  String?
+  receiptDate       DateTime?
+
+  @@index([status])
+}
+
+model InventoryMaterial {
+  id                  String    @id @default(cuid())
+  materialCode        String    @unique
+  nameAr              String
+  nameEn              String
+  category            String
+  currentStock        Float
+  reorderPoint        Float
+  unitAr              String
+  unitEn              String
+  reorderRequested    Boolean   @default(false)
+  reorderRequestedAt  DateTime?
+  reorderQtyRequested Float?
+  updatedAt           DateTime  @updatedAt
+}
+
+model FactoryActivityLog {
+  id            String   @id @default(cuid())
+  eventType     String
+  titleAr       String
+  descriptionAr String
+  actorName     String
+  actorRole     String
+  orderCode     String?
+  doorCode      String?
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt(sort: Desc)])
+}
+
+model DashboardPreference {
+  userId          String   @id
+  cardOrderJson   Json
+  hiddenCardsJson Json
+  theme           String   @default("light")
+  updatedAt       DateTime @updatedAt
+}
+
+model DoorSeries {
+  id                        String               @id
+  sku                       String               @unique
+  slug                      String               @unique
+  nameAr                    String
+  nameEn                    String
+  subtitleAr                String
+  subtitleEn                String
+  descriptionAr             String
+  descriptionEn             String
+  category                  String
+  secondaryTags             String[]
+  badgeAr                   String?
+  badgeEn                   String?
+  baseRetailPriceHalala     Int
+  image                     String
+  defaultFinishId           String
+  defaultHandleId           String
+  finishesJson              Json
+  specsJson                 Json
+  idealForAr                String
+  idealForEn                String
+  recommendedSpacesJson     Json
+  engineeringHighlightsJson Json
+  featuredRank              Int                  @default(1)
+  isActive                  Boolean              @default(true)
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+  orders                    ManufacturingOrder[]
+
+  @@index([category])
+  @@index([featuredRank])
+}
+
+model VolumePricingTier {
+  id                     String   @id
+  minQty                 Int
+  maxQty                 Int?
+  discountBps            Int      // Basis points: 1200 = 12%, 2200 = 22%, 3100 = 31%
+  installationUnitHalala Int
+  nameAr                 String
+  nameEn                 String
+  shortLabelAr           String
+  shortLabelEn           String
+  audienceAr             String
+  audienceEn             String
+  perksJson              Json
+  sortOrder              Int      @default(1)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([sortOrder])
+}
+
+model RfqRequest {
+  id                   String   @id @default(cuid())
+  referenceId          String   @unique
+  fullName             String
+  companyName          String?
+  phone                String
+  email                String
+  city                 String
+  customerTrack        String
+  estimatedQuantity    Int
+  doorModelId          String?
+  notes                String?
+  includeInstallation  Boolean  @default(false)
+  tierId               String
+  estimatedTotalHalala Int?
+  cartSnapshotJson     Json?
+  status               String   @default("received")
+  convertedOrderNumber String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([createdAt(sort: Desc)])
+  @@index([status])
+}
+
+model ManufacturingOrder {
+  id                 String     @id @default(cuid())
+  orderNumber        String     @unique
+  rfqReferenceId     String?
+  customerName       String
+  companyName        String?
+  customerTrack      String
+  city               String
+  projectName        String
+  doorSeriesId       String
+  doorSeries         DoorSeries @relation(fields: [doorSeriesId], references: [id])
+  finishCode         String
+  coreSpec           String
+  dimensionSpec      String
+  frameSpec          String
+  totalDoors         Int
+  appliedTierId      String
+  grandTotalHalala   Int
+  priority           String     @default("standard")
+  targetDeliveryDate DateTime
+  currentStage       MesStage   @default(ORDER_CONFIRMED)
+  batches            MesBatch[]
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  @@index([currentStage])
+  @@index([createdAt(sort: Desc)])
+}
+
+model MesBatch {
+  id                  String             @id @default(cuid())
+  batchCode           String             @unique
+  qrSerial            String             @unique
+  orderId             String
+  order               ManufacturingOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productionLine      String
+  roomTag             String
+  doorCount           Int
+  currentStage        MesStage           @default(ORDER_CONFIRMED)
+  qcLaserPassed       Boolean            @default(false)
+  qcDensityKgM3       Int?
+  qcMoisturePct       Float?
+  warrantyActivatedAt DateTime?
+  warrantyExpiresAt   DateTime?
+  events              MesStageEvent[]
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([orderId])
+  @@index([currentStage])
+}
+
+model MesStageEvent {
+  id           String   @id @default(cuid())
+  batchId      String
+  batch        MesBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  stage        MesStage
+  station      String
+  operatorName String
+  notesAr      String
+  notesEn      String
+  qcMetric     String?
+  recordedAt   DateTime @default(now())
+
+  @@index([batchId, recordedAt])
+}
+
+model CustomerDirectory {
+  id           String   @id @default(cuid())
+  customerCode String   @unique
+  name         String
+  mobile       String
+  city         String
+  address      String
+  segment      String   @default("contractor") // contractor | distributor | homeowner
+  isSeeded     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([name])
+  @@index([mobile])
+}
+
+model DoorTemplate {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  configJson  Json
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isDefault, createdAt(sort: Desc)])
+}
+
+model ConfiguratorDraft {
+  id                   String   @id @default(cuid())
+  draftCode            String   @unique
+  schemaVersion        String   @default("1.0.0")
+  roleContext          String   @default("coordinator")
+  customerId           String?
+  customerSnapshotJson Json?
+  linesJson            Json
+  attachmentsMetaJson  Json?
+  paymentInfoJson      Json?
+  notes                String?
+  status               String   @default("DRAFT") // DRAFT | READY_FOR_REVIEW | SUBMITTED
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([updatedAt(sort: Desc)])
+  @@index([status])
+}
+
+// ============================================================================
+// SCREEN 04: ORDER REVIEW, PAYMENT VERIFICATION & SUBMISSION
+// ============================================================================
+
+model OrderSubmission {
+  id                    String   @id @default(cuid())
+  orderCode             String   @unique
+  draftCode             String
+  idempotencyKey        String   @unique
+  schemaVersion         String   @default("1.0.0")
+  status                String   @default("SUBMITTED") // Strictly SUBMITTED (not APPROVED / IN_PRODUCTION)
+  roleContext           String   @default("distributor")
+  isReferenceDemo       Boolean  @default(false)
+  customerName          String
+  customerMobile        String
+  customerCity          String
+  customerAddress       String
+  distributorName       String?
+  salesRepName          String?
+  totalLines            Int
+  totalDoors            Int
+  subtotalHalala        Int
+  vatHalala             Int
+  grandTotalHalala      Int
+  recordedDepositHalala Int      @default(0)
+  confirmedPaidHalala   Int      @default(0)
+  paymentMethod         String   @default("none") // none | bank_transfer | cash_with_rep | pos_mada
+  paymentStatus         String   @default("NO_DEPOSIT")
+  paymentReference      String?
+  paymentDetailsJson    Json?
+  linesSnapshotJson     Json
+  pricingSummaryJson    Json
+  attachmentsMetaJson   Json?
+  declarationsJson      Json
+  acknowledgedWarnJson  Json?
+  activityLogJson       Json
+  notes                 String?
+  submittedAt           DateTime @default(now())
+  createdAt             DateTime @default(now())
+
+  @@index([draftCode])
+  @@index([submittedAt(sort: Desc)])
+}
+
+// ============================================================================
+// SCREEN 24: MANUFACTURING WORK ORDERS & PRODUCTION RELEASE MANAGEMENT
+// ============================================================================
+
+enum WorkOrderStatus {
+  DRAFT
+  PLANNED
+  READY_TO_RELEASE
+  RELEASED
+  IN_PROGRESS
+  PRODUCTION_COMPLETE
+  CLOSED
+  CANCELLED
+}
+
+enum WorkOrderHoldStatus {
+  NONE
+  PARTIAL
+  FULL
+}
+
+model WorkOrderWarehouseStock {
+  id           String   @id @default(cuid())
+  materialCode String   @unique
+  nameAr       String
+  category     String
+  unitAr       String
+  onHandQty    Float
+  reservedQty  Float    @default(0)
+  incomingQty  Float    @default(0)
+  incomingEta  String?
+  wastePct     Float    @default(0)
+  updatedAt    DateTime @updatedAt
+}
+
+model WorkOrderCatalogOrder {
+  id                  String   @id @default(cuid())
+  orderCode           String   @unique
+  customerName        String
+  projectName         String
+  distributorName     String?
+  salesRepName        String
+  city                String
+  approvalStatus      String   // APPROVED | AWAITING_APPROVAL | IN_REVIEW
+  approvedAt          DateTime?
+  approvedBy          String?
+  unpaidBalanceHalala Int      @default(0)
+  deliveryHoldReason  String?
+  pendingRevisionCode String?
+  revisionSummaryAr   String?
+  doorsJson           Json
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([approvalStatus])
+}
+
+model WorkOrder {
+  id                    String                         @id @default(cuid())
+  workOrderNumber       String                         @unique
+  commercialOrderCode   String
+  customerName          String
+  projectName           String
+  status                WorkOrderStatus                @default(DRAFT)
+  priority              String                         @default("normal") // urgent | high | normal | low
+  holdStatus            WorkOrderHoldStatus            @default(NONE)
+  holdReasonSummary     String?
+  plannedStartAt        DateTime
+  plannedCompletionAt   DateTime
+  releasedAt            DateTime?
+  productionCompletedAt DateTime?
+  closedAt              DateTime?
+  createdBy             String
+  productionManagerName String
+  revisionNumber          Int                            @default(1)
+  publishedRulesVersion   String?
+  publishedCatalogVersion String?
+  hasBomSnapshot          Boolean                        @default(true)
+  routingValid            Boolean                        @default(true)
+  notes                 String?
+  batches               WorkOrderBatch[]
+  units                 WorkOrderUnit[]
+  materialRequirements  WorkOrderMaterialRequirement[]
+  issueOrders           WorkOrderMaterialIssue[]
+  holds                 WorkOrderHoldRecord[]
+  operations            WorkOrderOperationRef[]
+  events                WorkOrderEventLog[]
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+
+  @@index([commercialOrderCode])
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+}
+
+model WorkOrderBatch {
+  id                  String              @id @default(cuid())
+  batchCode           String              @unique
+  workOrderId         String
+  workOrder           WorkOrder           @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  unitCodesJson       Json
+  status              String              @default("PLANNED") // PLANNED | RELEASED | IN_PROGRESS | COMPLETE | HELD
+  priority            String              @default("normal")
+  plannedStartAt      DateTime
+  plannedCompletionAt DateTime
+  releasedAt          DateTime?
+  releasedBy          String?
+  holdStatus          WorkOrderHoldStatus @default(NONE)
+  notes               String?
+  createdAt           DateTime            @default(now())
+
+  @@index([workOrderId])
+}
+
+model WorkOrderUnit {
+  id                    String    @id @default(cuid())
+  workOrderId           String
+  workOrder             WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  doorCode              String
+  batchCode             String?
+  modelCode             String    // FLAT | LINE-H | GLASS-S
+  colorNameAr           String
+  colorCode             String
+  widthMm               Int
+  heightMm              Int
+  wallThicknessMm       Int       @default(150)
+  swingAr               String
+  lockAr                String
+  frameAr               String
+  approvedSpecRevision  String    @default("R01")
+  bomSnapshotId         String
+  routingSnapshotId     String
+  releaseStatus         String    @default("NOT_RELEASED") // NOT_RELEASED | RELEASED
+  currentStation        String    @default("QUEUE") // QUEUE | CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING | QUALITY_CHECK | FINISHED
+  productionState       String    @default("NOT_STARTED") // NOT_STARTED | QUEUED | IN_PROGRESS | COMPLETED
+  qualityState          String    @default("PENDING") // PENDING | PASSED | REWORK_REQUIRED
+  isHeld                Boolean   @default(false)
+  holdReason            String?
+  isRework              Boolean   @default(false)
+  reworkReason          String?
+  pendingRevisionImpact String?   // e.g. "R02: تغيير اللون إلى ساج طبيعي"
+  readyAt               DateTime?
+  lastEventAt           DateTime  @default(now())
+
+  @@unique([workOrderId, doorCode])
+  @@index([doorCode])
+  @@index([workOrderId])
+}
+
+model WorkOrderMaterialRequirement {
+  id             String    @id @default(cuid())
+  workOrderId    String
+  workOrder      WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  batchCode      String?
+  materialCode   String
+  materialNameAr String
+  unitAr         String
+  requiredQty    Float
+  wastePolicyAr  String
+  reservedQty    Float     @default(0)
+  issuedQty      Float     @default(0)
+  returnedQty    Float     @default(0)
+
+  @@index([workOrderId])
+  @@index([materialCode])
+}
+
+model WorkOrderMaterialIssue {
+  id          String    @id @default(cuid())
+  issueNumber String    @unique
+  workOrderId String
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  batchCode   String?
+  status      String    @default("APPROVED_FOR_ISSUE") // DRAFT | APPROVED_FOR_ISSUE | PARTIAL | EXECUTED | CANCELLED
+  linesJson   Json
+  createdBy   String
+  executedBy  String?
+  executedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([workOrderId])
+}
+
+model WorkOrderHoldRecord {
+  id                    String    @id @default(cuid())
+  holdCode              String    @unique
+  workOrderId           String
+  workOrder             WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  scope                 String    // FULL | BATCH | UNITS
+  affectedDoorCodesJson Json
+  reasonCode            String
+  descriptionAr         String
+  startedBy             String
+  startedAt             DateTime  @default(now())
+  endedBy               String?
+  endedAt               DateTime?
+
+  @@index([workOrderId])
+}
+
+model WorkOrderOperationRef {
+  id             String    @id @default(cuid())
+  operationCode  String    @unique
+  workOrderId    String
+  workOrder      WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  doorCode       String
+  stationCode    String    // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING | QUALITY_CHECK
+  status         String    // ACTIVE | COMPLETED | HELD | REWORK
+  operatorName   String
+  startedAt      DateTime  @default(now())
+  completedAt    DateTime?
+  qualityRelated Boolean   @default(false)
+  notesAr        String?
+
+  @@index([workOrderId])
+  @@index([doorCode])
+}
+
+model WorkOrderEventLog {
+  id            String    @id @default(cuid())
+  eventCode     String    @unique
+  workOrderId   String
+  workOrder     WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  eventType     String
+  titleAr       String
+  actorName     String
+  actorRole     String
+  reasonAr      String?
+  entityRef     String?
+  beforeState   String?
+  afterState    String?
+  correlationId String?
+  occurredAt    DateTime  @default(now())
+
+  @@index([workOrderId, occurredAt(sort: Desc)])
+}
+
+// ============================================================================
+// SCREEN 05: INTELLIGENT ORDER MANAGEMENT WORKSPACE (/orders)
+// ============================================================================
+
+model ManagedOrder {
+  id                    String    @id @default(cuid())
+  orderCode             String    @unique
+  status                String    @default("SUBMITTED") // 11 official SINDEAN statuses
+  priority              String    @default("normal") // urgent | high | normal | low
+  customerName          String
+  customerMobile        String
+  customerCity          String
+  projectName           String?
+  distributorName       String?
+  salesRepId            String?
+  salesRepName          String?
+  totalLines            Int       @default(1)
+  totalDoors            Int       @default(1)
+  doorsJson             Json
+  subtotalHalala        Int
+  vatHalala             Int
+  totalHalala           Int
+  confirmedPaymentsHalala Int     @default(0)
+  pendingPaymentsHalala Int       @default(0)
+  paymentDueDate        DateTime?
+  paymentNoteAr         String?
+  orderCreatedAt        DateTime  @default(now())
+  deliveryDate          DateTime?
+  deliveredAt           DateTime?
+  lastActivityAt        DateTime  @default(now())
+  lastActivityTitleAr   String
+  lastActivityActor     String
+  hasQualityIssue       Boolean   @default(false)
+  hasRevisionPending    Boolean   @default(false)
+  issueSummaryAr        String?
+  source                String    @default("SEEDED") // SEEDED | IMPORTED_JSON | SCREEN_04
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([status])
+  @@index([salesRepId])
+  @@index([deliveryDate])
+  @@index([orderCreatedAt(sort: Desc)])
+}
+
+model SavedOrderView {
+  id          String   @id @default(cuid())
+  viewCode    String   @unique
+  nameAr      String
+  ownerRole   String   @default("all")
+  isDefault   Boolean  @default(false)
+  viewMode    String   @default("table") // table | kanban | calendar
+  filtersJson Json
+  sortBy      String   @default("orderCreatedAt")
+  sortDir     String   @default("desc")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isDefault, createdAt])
+}
+
+// ============================================================================
+// SCREEN 06: ORDER 360° DETAIL, TRACEABILITY, REVISIONS, PAYMENTS & AUDIT
+// ============================================================================
+
+model OrderDetailRecord {
+  id                   String    @id @default(cuid())
+  orderCode            String    @unique
+  schemaVersion        String    @default("1.0.0")
+  status               String    @default("IN_PRODUCTION")
+  customerJson         Json
+  distributorName      String?
+  salesRepId           String?
+  salesRepName         String?
+  plannedDeliveryAt    DateTime?
+  deliveredAt          DateTime?
+  approvedAt           DateTime?
+  submittedAt          DateTime?
+  orderCreatedAt       DateTime  @default(now())
+  lifecycleEventsJson  Json
+  linesJson            Json
+  doorUnitsJson        Json
+  approvedSpecJson     Json
+  revisionsJson        Json
+  paymentsJson         Json
+  attachmentsJson      Json
+  documentsJson        Json
+  notificationsJson    Json
+  internalCommentsJson Json
+  auditEventsJson      Json
+  stockAlertsJson      Json
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([status])
+  @@index([salesRepId])
+}
+
+// ============================================================================
+// SCREEN 07: INTELLIGENT ORDER REVIEW & MANUFACTURING APPROVAL (/approval)
+// ============================================================================
+
+model ApprovalMaterialStock {
+  id                  String   @id @default(cuid())
+  materialCode        String   @unique
+  nameAr              String
+  unitAr              String   // قطعة | متر
+  isPieceUnit         Boolean  @default(true)
+  wasteRate           Float    @default(0)
+  physicalStock       Float    @default(0) // NEVER decremented on approval!
+  reservedOtherOrders Float    @default(0) // Increases on allocation, never negative available
+  updatedAt           DateTime @updatedAt
+}
+
+model ApprovalOrderRecord {
+  id                      String    @id @default(cuid())
+  orderCode               String    @unique
+  status                  String    @default("SUBMITTED") // SUBMITTED | IN_REVIEW | CORRECTION_REQUIRED | AWAITING_APPROVAL | APPROVED | REJECTED
+  priority                String    @default("normal") // urgent | high | normal | low
+  scenarioTag             String?
+  customerJson            Json
+  distributorName         String?
+  salesRepName            String?
+  assignedCoordinatorName String?
+  orderCreatedAt          DateTime  @default(now())
+  submittedAt             DateTime  @default(now())
+  enteredQueueAt          DateTime  @default(now())
+  plannedDeliveryAt       DateTime?
+  linesJson               Json
+  paymentSummaryJson      Json
+  reviewRecordJson        Json?
+  approvalRecordJson      Json?
+  approvedSnapshotJson    Json?
+  generatedDoorsJson      Json?
+  materialAllocationsJson Json?
+  materialIssueOrderJson  Json?
+  shortageRecordsJson     Json?
+  attachmentsJson         Json
+  auditEventsJson         Json
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@index([status])
+  @@index([enteredQueueAt])
+}
+
+model ApprovalSystemState {
+  id                   String   @id @default("singleton")
+  lastIssuedDoorSerial Int      @default(800) // Issues DR-000801+, strictly avoiding DR-000481..000492
+  requireDepositPolicy Boolean  @default(false)
+  updatedAt            DateTime @updatedAt
+}
+
+// ============================================================================
+// SCREEN 08: ENGINEERING CHANGE MANAGEMENT & REVISION CONTROL (/revisions)
+// ============================================================================
+
+model RevisionOrderContext {
+  id                   String    @id @default(cuid())
+  orderCode            String    @unique
+  orderStatus          String    @default("IN_PRODUCTION") // Independent from revision status!
+  customerJson         Json
+  distributorName      String?
+  salesRepName         String?
+  plannedDeliveryAt    DateTime?
+  approvedTotalHalala  Int       @default(0)
+  activeSpecVersion    String    @default("SPEC-V1")
+  snapshotsJson        Json
+  doorsJson            Json
+  materialStocksJson   Json
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+}
+
+model EngineeringRevisionRecord {
+  id                     String    @id @default(cuid())
+  revisionKey            String    @unique // `${orderCode}::${revisionCode}`
+  orderCode              String
+  revisionCode           String    // R01, R02, R03...
+  status                 String    @default("DRAFT") // DRAFT | SUBMITTED | TECH_EVALUATION | AWAITING_CUSTOMER | AWAITING_MANAGER | APPROVED | REJECTED | CANCELLED
+  changeCategoryAr       String
+  reasonAr               String
+  createdBy              String
+  createdByRole          String
+  createdAt              DateTime  @default(now())
+  submittedAt            DateTime?
+  evaluatedBy            String?
+  evaluatedAt            DateTime?
+  decidedBy              String?
+  decidedAt              DateTime?
+  baseSpecVersion        String
+  resultingSpecVersion   String?
+  affectedDoorIdsJson    Json
+  beforeConfigsJson      Json
+  proposedConfigsJson    Json
+  doorTreatmentsJson     Json
+  customerAckJson        Json
+  historicalSummaryJson  Json?
+  returnOrRejectReasonAr String?
+  auditEventsJson        Json
+  updatedAt              DateTime  @updatedAt
+
+  @@index([orderCode, createdAt])
+}
+
+// ============================================================================
+// SCREEN 09: MANUFACTURING DOCUMENTS, QR LABELS & PRINT CENTER (/documents)
+// ============================================================================
+
+model DocumentPrintLog {
+  id                String   @id @default(cuid())
+  orderCode         String
+  documentType      String   // work_order | qr_labels | material_issue | account_statement
+  documentRef       String
+  specVersion       String
+  actorName         String
+  actorRole         String
+  eventKind         String   @default("PRINT_DIALOG_OPENED") // Honest: never claims physical print succeeded
+  eventLabelAr      String
+  labelSizeMm       String?
+  printMode         String?  // a4_sheet | thermal_roll
+  selectedDoorCount Int?
+  copiesPerLabel    Int?
+  notesAr           String?
+  occurredAt        DateTime @default(now())
+
+  @@index([orderCode, occurredAt(sort: Desc)])
+  @@index([occurredAt(sort: Desc)])
+}
+
+model DocumentImportedOrder {
+  id          String   @id @default(cuid())
+  orderCode   String   @unique
+  sourceLabel String
+  payloadJson Json
+  importedBy  String
+  importedAt  DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([importedAt(sort: Desc)])
+}
+
+// ============================================================================
+// SCREEN 10: LIVE MANUFACTURING CONTROL TOWER & PRODUCTION BOARD (/production-board)
+// ============================================================================
+
+model ProductionBoardDoor {
+  id                   String    @id @default(cuid())
+  doorCode             String    @unique
+  orderCode            String
+  lineId               String
+  customerName         String
+  distributorName      String?
+  salesRepName         String?
+  plannedDeliveryAt    DateTime?
+  modelCode            String    // FLAT | LINE-H | GLASS-S
+  colorCode            String    // snow_white | light_oak | natural_teak | charcoal_gray | dark_walnut
+  colorNameAr          String
+  widthMm              Int
+  heightMm             Int
+  wallThicknessMm      Int       @default(150)
+  openingDirectionCode String    @default("right_push") // right_push | right_pull | left_push | left_pull
+  openingDirectionAr   String    @default("يمين دفع")
+  frameSpecAr          String?
+  lockSpecAr           String?
+  roomLocationAr       String?
+  importantNoteAr      String?
+  priority             String    @default("normal") // normal | high | urgent
+  specVersion          String    @default("SPEC-V1")
+  // Single Operational Location (MANDATORY: a door appears in ONE location only)
+  locationKind         String    // station | interstation_queue | quality_queue | quality_hold | ready | delivered | preproduction_queue
+  locationStation      String?   // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING (next station if interstation_queue)
+  enteredLocationAt    DateTime  @default(now())
+  lastProgressAt       DateTime  @default(now())
+  lastScanAt           DateTime? // Actual recorded physical barcode/QR scan timestamp (distinct from lastProgressAt; null => fallback to enteredLocationAt)
+  isStopped            Boolean   @default(false)
+  isRework             Boolean   @default(false)
+  qualityStatus        String    @default("PENDING") // PENDING | PASSED | FAILED_REWORK
+  delivered            Boolean   @default(false)
+  version              Int       @default(1) // Optimistic concurrency lock for atomic shop-floor station transitions
+  currentOperationJson Json?
+  activeStopJson       Json?
+  activeReworkJson     Json?
+  eventsJson           Json
+  qualityRecordsJson   Json
+  source               String    @default("SEEDED") // SEEDED | WORK_ORDER_LIVE | IMPORTED_JSON
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([orderCode])
+  @@index([locationKind, locationStation])
+  @@index([isStopped, isRework])
+}
+
+model ProductionBoardConfig {
+  id                     String   @id @default("singleton")
+  staleThresholdHours    Int      @default(48)
+  referenceDurationsJson Json
+  stationCapacitiesJson  Json
+  updatedAt              DateTime @updatedAt
+}
+
+// ============================================================================
+// SCREEN 11: INDUSTRIAL SHOP FLOOR STATION TERMINAL (/station)
+// ============================================================================
+
+model StationTerminalEvent {
+  id                 String   @id @default(cuid())
+  eventCode          String   @unique
+  stationCode        String   // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  operatorId         String
+  operatorName       String
+  eventType          String   // OPERATION_STARTED | OPERATION_STOPPED | OPERATION_RESUMED | OPERATION_COMPLETED | REWORK_STARTED | REWORK_COMPLETED | SCAN_REJECTED_WRONG_STATION | SCAN_REJECTED_UNKNOWN | SCAN_REJECTED_ORDER_QR | SCAN_REJECTED_NOT_ELIGIBLE | STOP_ESCALATED
+  doorCode           String?
+  orderCode          String?
+  relatedOperationId String?
+  rawScanPayload     String?
+  detailsJson        Json?
+  source             String   @default("LIVE_STATION") // LIVE_STATION | SEEDED | IMPORTED_JSON
+  occurredAt         DateTime @default(now())
+
+  @@index([stationCode, occurredAt(sort: Desc)])
+  @@index([doorCode])
+}
+
+// ============================================================================
+// SCREEN 12: QUALITY CONTROL, FINAL INSPECTION & REWORK INTELLIGENCE (/quality)
+// ============================================================================
+
+model QualityInspectionRecord {
+  id                   String                @id @default(cuid())
+  inspectionCode       String                @unique
+  doorCode             String
+  orderCode            String
+  customerName         String
+  modelCode            String                // FLAT | LINE-H | GLASS-S
+  colorCode            String                // snow_white | light_oak | natural_teak | charcoal_gray | dark_walnut
+  colorNameAr          String
+  attemptNumber        Int                   @default(1)
+  inspectionType       String                @default("INITIAL") // INITIAL | REINSPECTION
+  status               String                @default("IN_PROGRESS") // IN_PROGRESS | PASSED | FAILED | CANCELLED
+  inspectorId          String
+  inspectorName        String
+  specVersion          String
+  queueEnteredAt       DateTime
+  startedAt            DateTime              @default(now())
+  completedAt          DateTime?
+  result               String?               // PASSED | FAILED | null
+  checklistJson        Json
+  summaryNoteAr        String?
+  linkedReworkPlanCode String?
+  source               String                @default("LIVE_QUALITY") // SEEDED | LIVE_QUALITY | IMPORTED_JSON
+  defects              QualityDefectRecord[]
+  reworkPlans          QualityReworkPlan[]
+  events               QualityAuditEvent[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@index([doorCode, attemptNumber])
+  @@index([orderCode])
+  @@index([status])
+  @@index([completedAt(sort: Desc)])
+}
+
+model QualityDefectRecord {
+  id                          String                  @id @default(cuid())
+  defectCode                  String                  @unique
+  inspectionId                String
+  inspection                  QualityInspectionRecord @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  inspectionCode              String
+  doorCode                    String
+  orderCode                   String
+  modelCode                   String
+  colorCode                   String
+  checkType                   String                  // dimensions | color | opening_direction | finishing | lock_hinges | packaging
+  reasonCode                  String
+  reasonDescriptionAr         String
+  suggestedResponsibleStation String                  // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  responsibleStation          String                  // Finalized by inspector/manager
+  attributionOverrideReason   String?
+  suggestedReturnStation      String                  // Distinct from responsible station
+  returnStation               String
+  requiresEngineeringRevision Boolean                 @default(false)
+  photoMetadataJson           Json?
+  notesAr                     String?
+  source                      String                  @default("LIVE_QUALITY")
+  createdAt                   DateTime                @default(now())
+
+  @@index([doorCode])
+  @@index([reasonCode])
+  @@index([responsibleStation])
+  @@index([createdAt(sort: Desc)])
+}
+
+model QualityReworkPlan {
+  id                      String                  @id @default(cuid())
+  reworkPlanCode          String                  @unique
+  doorCode                String
+  orderCode               String
+  sourceInspectionId      String
+  sourceInspection        QualityInspectionRecord @relation(fields: [sourceInspectionId], references: [id], onDelete: Cascade)
+  sourceInspectionCode    String
+  status                  String                  @default("PROPOSED") // PROPOSED | PENDING_REVIEW | APPROVED | IN_PROGRESS | COMPLETED | CANCELLED
+  targetStation           String                  // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  requiredOperationsJson  Json
+  completedOperationsJson Json
+  affectedDefectCodesJson Json
+  responsibleStationsJson Json
+  reasonAr                String
+  overrideWarningAccepted Boolean                 @default(false)
+  approvedBy              String?
+  approvedAt              DateTime?
+  startedAt               DateTime?
+  completedAt             DateTime?
+  source                  String                  @default("LIVE_QUALITY")
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+
+  @@index([doorCode])
+  @@index([targetStation])
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+}
+
+model QualityAuditEvent {
+  id             String                   @id @default(cuid())
+  eventCode      String                   @unique
+  doorCode       String
+  orderCode      String?
+  inspectionId   String?
+  inspection     QualityInspectionRecord? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
+  inspectionCode String?
+  reworkPlanCode String?
+  eventType      String
+  actorId        String
+  actorName      String
+  actorRole      String
+  beforeState    String?
+  afterState     String?
+  detailsJson    Json?
+  source         String                   @default("LIVE_QUALITY")
+  occurredAt     DateTime                 @default(now())
+
+  @@index([doorCode, occurredAt(sort: Desc)])
+  @@index([occurredAt(sort: Desc)])
+}
+
+// ============================================================================
+// SCREEN 13: PRODUCTION DELAYS, SCAN INACTIVITY & EXCEPTION CENTER (/delays)
+// ============================================================================
+
+model DelayCenterConfig {
+  id                           String   @id @default("singleton")
+  staleThresholdHours          Int      @default(4) // Continuous 4h default (editable 1-72h)
+  alertCooldownMinutes         Int      @default(30)
+  shiftPolicyMode              String   @default("CONTINUOUS_24H")
+  overrunSeverityRulesJson     Json
+  staleSeverityRulesJson       Json
+  stationExpectedDurationsJson Json
+  updatedAt                    DateTime @updatedAt
+}
+
+model DelayScanEvent {
+  id              String   @id @default(cuid())
+  scanCode        String   @unique
+  doorCode        String
+  orderCode       String
+  stationCode     String?  // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING | QUALITY_CHECK | null
+  locationLabelAr String
+  operatorId      String?
+  operatorName    String
+  scanType        String   // STATION_CHECKIN | OPERATION_START | OPERATION_COMPLETE | HANDOVER_MOVE | QUALITY_SCAN | LOCATION_VERIFY
+  sourceScreen    String   @default("11-station")
+  notesAr         String?
+  scannedAt       DateTime
+  source          String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt       DateTime @default(now())
+
+  @@index([doorCode, scannedAt(sort: Desc)])
+  @@index([scannedAt(sort: Desc)])
+}
+
+model DelayOverrunIncident {
+  id                 String    @id @default(cuid())
+  incidentCode       String    @unique
+  doorCode           String
+  orderCode          String
+  customerName       String
+  operationId        String    @unique // Guarantees 1 incident per operation (never duplicated on timer tick!)
+  stationCode        String    // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  operatorName       String?
+  isReworkOperation  Boolean   @default(false)
+  expectedDurationMs Int       // Snapshot frozen when operation began
+  startedAt          DateTime  // Exact moment active duration crossed expectedDurationMs (excluding pauses)
+  closedAt           DateTime?
+  finalOverrunMs     Int?
+  status             String    @default("OPEN") // OPEN | OPEN_STOPPED | CLOSED
+  followUpStatus     String    @default("NEW") // NEW | FOLLOWED_UP | AWAITING_STATION | NEEDS_ESCALATION
+  source             String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([stationCode, startedAt(sort: Desc)])
+  @@index([doorCode, status])
+  @@index([status])
+}
+
+model DelayStaleIncident {
+  id                       String    @id @default(cuid())
+  incidentCode             String    @unique
+  doorCode                 String
+  orderCode                String
+  locationKind             String
+  locationStation          String?
+  locationLabelAr          String
+  lastScanAt               DateTime?
+  basisKind                String    @default("ACTUAL_SCAN") // ACTUAL_SCAN | ENTERED_LOCATION_FALLBACK
+  thresholdHoursAtCreation Int       @default(4)
+  startedAt                DateTime
+  closedAt                 DateTime?
+  closedReasonAr           String?
+  status                   String    @default("OPEN") // OPEN | CLOSED
+  followUpStatus           String    @default("NEW") // NEW | FOLLOWED_UP | AWAITING_STATION | NEEDS_ESCALATION
+  source                   String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  @@index([doorCode, status])
+  @@index([status])
+}
+
+model DelayFollowUpAlert {
+  id                        String   @id @default(cuid())
+  alertCode                 String   @unique
+  incidentCode              String?
+  incidentKind              String   // OVERRUN | STALE | BOTH
+  doorCode                  String
+  orderCode                 String
+  targetStationCode         String?
+  targetRecipientLabelAr    String
+  recipientAvailable        Boolean  @default(true)
+  messageAr                 String
+  createdByName             String
+  createdByRole             String
+  deliveryMode              String   @default("SIMULATED_PROTOTYPE")
+  status                    String   @default("SIMULATED_SENT")
+  cooldownOverrideConfirmed Boolean  @default(false)
+  source                    String   @default("LIVE")
+  createdAt                 DateTime @default(now())
+
+  @@index([doorCode, createdAt(sort: Desc)])
+  @@index([incidentCode])
+}
+
+model DelayFollowUpNote {
+  id                  String   @id @default(cuid())
+  noteCode            String   @unique
+  incidentCode        String?
+  incidentKind        String   // OVERRUN | STALE | BOTH | GENERAL
+  doorCode            String
+  orderCode           String
+  categoryCode        String   // CONTACTED_OPERATOR | MACHINE_MAINTENANCE | AWAITING_MANAGER | LOCATION_VERIFIED | MATERIAL_WAIT | OTHER
+  categoryLabelAr     String
+  textAr              String
+  authorName          String
+  authorRole          String
+  followUpStatusAfter String?
+  source              String   @default("LIVE")
+  createdAt           DateTime @default(now())
+
+  @@index([doorCode, createdAt(sort: Desc)])
+}
+
+model DelayAuditEvent {
+  id            String   @id @default(cuid())
+  eventCode     String   @unique
+  eventType     String
+  doorCode      String?
+  orderCode     String?
+  incidentCode  String?
+  titleAr       String
+  descriptionAr String
+  actorName     String
+  actorRole     String
+  detailsJson   Json?
+  source        String   @default("LIVE")
+  occurredAt    DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([doorCode])
+}
+
+// ============================================================================
+// SCREEN 14: INTELLIGENT INVENTORY, MATERIAL RESERVATIONS & STOCK CONTROL (/inventory)
+// ============================================================================
+
+model InventoryCatalogItem {
+  id                            String   @id @default(cuid())
+  materialId                    String   @unique
+  code                          String   @unique
+  legacyAliasCodes              String[] @default([])
+  nameAr                        String
+  descriptionAr                 String?
+  category                      String   // RAW_MATERIALS | DECORATIVE_FILMS | LOCKS | HINGES | ARCHITRAVES | RUBBER | FRAMES | PACKAGING | ADHESIVES
+  unit                          String   // قطعة | متر | متر مربع | لفة | لتر
+  unitKind                      String   @default("PIECE") // PIECE | CONTINUOUS
+  decimalPrecision              Int      @default(0)
+  openingBalance                Float    @default(0)
+  reorderPoint                  Float    @default(0)
+  targetStockLevel              Float    @default(100)
+  wasteRate                     Float    @default(0) // Decimal ratio, e.g. 0.08 = 8%
+  incomingQty                   Float    @default(0) // Documented expected supply (NEVER added to On-Hand)
+  incomingEtaAr                 String?
+  storageLocation               String?
+  isActive                      Boolean  @default(true)
+  // Decorative Film attributes (Screen 03 integration)
+  isDecorativeFilm              Boolean  @default(false)
+  finishCode                    String?  // snow_white | light_oak | natural_teak | charcoal_gray | dark_walnut
+  finishSku                     String?
+  finishTypeAr                  String?
+  visualPattern                 String?
+  customerAvailabilityThreshold Float?   // Independent from reorderPoint!
+  customerVisibilityEnabled     Boolean  @default(true)
+  incompatibleModels            String[] @default([])
+  incompatibilityNoteAr         String?
+  sqftPerDoorRef                Float?
+  source                        String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+
+  @@index([category])
+  @@index([isDecorativeFilm])
+  @@index([isActive])
+}
+
+model InventoryStockMovement {
+  id                   String   @id @default(cuid())
+  movementId           String   @unique
+  idempotencyKey       String?  @unique
+  materialId           String
+  movementType         String   // OPENING_BALANCE | SUPPLY_RECEIPT | PRODUCTION_ISSUE | MATERIAL_RETURN | STOCKTAKE_POSITIVE | STOCKTAKE_NEGATIVE | CORRECTION_REVERSAL | REVISION_ADJUSTMENT | LEGACY_APPROVAL_DEDUCTION
+  signedDelta          Float
+  quantity             Float
+  unit                 String
+  previousBalance      Float
+  resultingBalance     Float
+  orderId              String?
+  documentId           String?
+  supplierName         String?
+  relatedMovementId    String?
+  legacyLabelAr        String?
+  legacyInterpretation String?  // PHYSICAL_ISSUE | RESERVATION_ONLY | AMBIGUOUS_WARNING
+  reasonAr             String
+  notesAr              String?
+  actorId              String
+  actorName            String
+  actorRole            String
+  source               String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt            DateTime @default(now())
+
+  @@index([materialId, createdAt(sort: Desc)])
+  @@index([orderId])
+  @@index([createdAt(sort: Desc)])
+}
+
+model InventoryReservationEvent {
+  id                     String   @id @default(cuid())
+  eventId                String   @unique
+  idempotencyKey         String?  @unique
+  reservationId          String
+  materialId             String
+  orderId                String
+  eventType              String   // APPROVAL_RESERVATION | SHORTAGE_RECORDED | SHORTAGE_COVERED | ISSUE_CONSUMED_RESERVATION | CANCELLATION_RELEASE | REVISION_INCREASE | REVISION_DECREASE | ADMIN_RESERVATION_ADJUST
+  signedReservationDelta Float
+  shortageDelta          Float    @default(0)
+  quantity               Float
+  unit                   String
+  relatedApprovalId      String?
+  relatedRevisionId      String?
+  relatedIssueOrderId    String?
+  relatedMovementId      String?
+  reasonAr               String
+  actorId                String
+  actorName              String
+  actorRole              String
+  source                 String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt              DateTime @default(now())
+
+  @@index([materialId, createdAt(sort: Desc)])
+  @@index([orderId])
+  @@index([reservationId])
+  @@index([createdAt(sort: Desc)])
+}
+
+model InventoryIssueOrder {
+  id                 String    @id @default(cuid())
+  issueOrderId       String    @unique
+  orderId            String
+  customerName       String
+  specVersion        String    @default("SPEC-V1")
+  responsibleAr      String
+  notesAr            String?
+  isCancelled        Boolean   @default(false)
+  cancelReasonAr     String?
+  cancelledAt        DateTime?
+  itemsJson          Json
+  relatedMovementIds String[]  @default([])
+  source             String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([orderId])
+  @@index([createdAt(sort: Desc)])
+}
+
+model InventoryStocktakeAdjustment {
+  id                     String   @id @default(cuid())
+  adjustmentId           String   @unique
+  idempotencyKey         String?  @unique
+  materialId             String
+  recordedQuantity       Float
+  countedQuantity        Float
+  difference             Float
+  reasonCode             String
+  reasonAr               String
+  notesAr                String?
+  hadReservationConflict Boolean  @default(false)
+  conflictResolutionAr   String?
+  relatedMovementId      String
+  actorId                String
+  actorName              String
+  actorRole              String
+  source                 String   @default("SEEDED")
+  createdAt              DateTime @default(now())
+
+  @@index([materialId, createdAt(sort: Desc)])
+}
+
+model InventoryAuditEvent {
+  id            String   @id @default(cuid())
+  eventId       String   @unique
+  eventType     String
+  entityType    String
+  entityId      String
+  actorId       String
+  actorName     String
+  actorRole     String
+  beforeValueAr String?
+  afterValueAr  String?
+  reasonAr      String
+  detailsJson   Json?
+  source        String   @default("SEEDED")
+  occurredAt    DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([entityId])
+}
+
+model InventorySystemConfig {
+  id                                 String   @id @default("singleton")
+  unavailableFilmDisplayMode         String   @default("SHOW_UNAVAILABLE_BADGE") // SHOW_UNAVAILABLE_BADGE | HIDE_FROM_CONFIGURATOR
+  allowPartialAllocationOnShortage   Boolean  @default(true)
+  allowAdminNegativeAvailableOverride Boolean @default(false)
+  updatedAt                          DateTime @updatedAt
+}
+
+// ============================================================================
+// SCREEN 15: PAYMENTS, COLLECTIONS & RECEIVABLES CONTROL CENTER (/payments)
+// ============================================================================
+
+model FinanceBillingParty {
+  id                      String   @id @default(cuid())
+  partyId                 String   @unique
+  partyType               String   // CUSTOMER | DISTRIBUTOR | OTHER
+  displayName             String
+  mobile                  String?
+  whatsappVerified        Boolean  @default(false)
+  contactStatus           String   @default("MISSING") // VERIFIED | UNVERIFIED_DEMO | MISSING
+  city                    String?
+  email                   String?
+  paymentResponsibilityAr String
+  notesAr                 String?
+  source                  String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@index([partyType])
+}
+
+model FinanceOrderAccount {
+  id                          String    @id @default(cuid())
+  orderCode                   String    @unique
+  customerPartyId             String
+  customerName                String
+  distributorPartyId          String?
+  distributorName             String?
+  billingPartyId              String
+  billingPartyType            String    // CUSTOMER | DISTRIBUTOR | OTHER
+  salesRepId                  String?
+  salesRepName                String?
+  orderStatus                 String    @default("IN_PRODUCTION")
+  approvedRevisionCode        String    @default("R01")
+  baseTotalHalala             Int
+  approvedRevisionDeltaHalala Int       @default(0)
+  approvedTotalHalala         Int
+  vatRateBps                  Int       @default(1500) // 15% VAT
+  paymentTermsAr              String
+  downPaymentRequiredHalala   Int       @default(0)
+  requireConfirmedDownPayment Boolean   @default(false)
+  totalDoors                  Int       @default(0)
+  readyDoors                  Int       @default(0)
+  allDoorsReady               Boolean   @default(false)
+  allQcPassed                 Boolean   @default(false)
+  hasOperationalHold          Boolean   @default(false)
+  operationalHoldReasonAr     String?
+  readyCompletedAt            DateTime?
+  paymentScheduleJson         Json
+  revisionAdjustmentsJson     Json
+  source                      String    @default("SEEDED") // SEEDED | ORDER_LIVE | IMPORTED_JSON
+  createdAt                   DateTime  @default(now())
+  updatedAt                   DateTime  @updatedAt
+
+  @@index([billingPartyId])
+  @@index([salesRepId])
+  @@index([allDoorsReady])
+}
+
+model FinancePaymentRecord {
+  id                       String    @id @default(cuid())
+  paymentId                String    @unique
+  idempotencyKey           String?   @unique
+  orderCode                String
+  payerPartyId             String
+  payerName                String
+  recordedBy               String
+  recordedByRole           String
+  salesRepId               String?
+  salesRepName             String?
+  amountMinor              Int       // Integer halalas (1 SAR = 100 halala)
+  currency                 String    @default("SAR")
+  method                   String    // CASH_WITH_REP | CASH_AT_FACTORY | BANK_TRANSFER | POS_MADA | CERTIFIED_CHEQUE | OTHER
+  reference                String
+  recordedAt               DateTime  @default(now())
+  paidAt                   DateTime  @default(now())
+  verificationStatus       String    @default("PENDING_CONFIRMATION") // PENDING_CONFIRMATION | CONFIRMED | REJECTED | CANCELLED_BEFORE_CONFIRMATION
+  confirmedBy              String?
+  confirmedByRole          String?
+  confirmedAt              DateTime?
+  confirmationReference    String?
+  verificationAcknowledged Boolean   @default(false)
+  rejectedBy               String?
+  rejectedByRole           String?
+  rejectedAt               DateTime?
+  rejectionReasonCode      String?
+  rejectionReasonAr        String?
+  rejectionNotesAr         String?
+  cancelledBy              String?
+  cancelledAt              DateTime?
+  cancellationReasonAr     String?
+  receiptMetadataJson      Json?
+  notesAr                  String?
+  source                   String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  @@index([orderCode])
+  @@index([verificationStatus])
+  @@index([salesRepId])
+  @@index([confirmedAt(sort: Desc)])
+  @@index([recordedAt(sort: Desc)])
+}
+
+model FinancePaymentAllocation {
+  id           String   @id @default(cuid())
+  allocationId String   @unique
+  paymentId    String
+  orderCode    String
+  amountMinor  Int
+  createdBy    String
+  source       String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt    DateTime @default(now())
+
+  @@index([paymentId])
+  @@index([orderCode])
+}
+
+model FinancePaymentAdjustment {
+  id                String   @id @default(cuid())
+  adjustmentId      String   @unique
+  idempotencyKey    String?  @unique
+  originalPaymentId String
+  orderCode         String
+  adjustmentType    String   // REVERSAL_ERRONEOUS_CONFIRMATION | REFUND_RECORDED | REALLOCATION
+  signedAmountMinor Int      // Negative for reversal/refund, positive on target order reallocation
+  targetOrderCode   String?
+  reasonAr          String
+  notesAr           String?
+  approvedBy        String
+  approvedByRole    String
+  source            String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt         DateTime @default(now())
+
+  @@index([originalPaymentId])
+  @@index([orderCode])
+  @@index([createdAt(sort: Desc)])
+}
+
+model FinanceCollectionReminder {
+  id               String    @id @default(cuid())
+  reminderId       String    @unique
+  orderCode        String
+  recipientPartyId String
+  recipientName    String
+  recipientPhone   String?
+  channel          String    @default("WHATSAPP")
+  messageAr        String
+  createdBy        String
+  createdByRole    String
+  whatsappOpenedAt DateTime?
+  actionStatus     String    @default("DRAFT") // DRAFT | TEXT_COPIED | WHATSAPP_OPENED | CANCELLED
+  repeatConfirmed  Boolean   @default(false)
+  source           String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt        DateTime  @default(now())
+
+  @@index([orderCode, createdAt(sort: Desc)])
+  @@index([recipientPartyId])
+}
+
+model FinanceAuditEvent {
+  id            String   @id @default(cuid())
+  eventId       String   @unique
+  eventType     String
+  paymentId     String?
+  orderCode     String?
+  actorId       String
+  actorName     String
+  actorRole     String
+  previousState String?
+  nextState     String?
+  reasonAr      String
+  detailsJson   Json?
+  source        String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt    DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([paymentId])
+  @@index([orderCode])
+}
+
+model FinanceSystemConfig {
+  id                               String   @id @default("singleton")
+  requireFullPaymentBeforeDelivery Boolean  @default(true)
+  defaultDownPaymentPct            Int      @default(40)
+  reminderCooldownHours            Int      @default(24)
+  autoConfirmFactoryCash           Boolean  @default(false)
+  demoModeNoExternalSend           Boolean  @default(true)
+  updatedAt                        DateTime @updatedAt
+}
+
+// ============================================================================
+// SCREEN 16: DELIVERY PERMIT, DISPATCH & FIELD HANDOVER (/delivery)
+// ============================================================================
+
+model DeliveryFleetDriver {
+  id             String   @id @default(cuid())
+  driverId       String   @unique
+  fullName       String
+  mobile         String
+  vehiclePlate   String
+  vehicleModelAr String
+  capacityDoors  Int      @default(24)
+  regionAr       String   @default("الرياض")
+  isActive       Boolean  @default(true)
+  source         String   @default("SEEDED") // SEEDED | LIVE
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model DeliveryPermitRecord {
+  id                          String    @id @default(cuid())
+  permitCode                  String    @unique
+  idempotencyKey              String?   @unique
+  orderCode                   String    @unique
+  customerName                String
+  distributorName             String?
+  billingPartyName            String
+  city                        String
+  siteAddress                 String
+  recipientContactName        String
+  recipientMobile             String?
+  status                      String    @default("PERMIT_ISSUED") // PERMIT_ISSUED | LOADING | DISPATCHED | DELIVERED | EXCEPTION_HOLD | CANCELLED
+  totalDoors                  Int
+  doorCodesJson               Json
+  scannedDoorCodesJson        Json
+  approvedTotalHalala         Int
+  confirmedPaidHalalaSnapshot Int
+  unpaidBalanceHalalaSnapshot Int       @default(0)
+  issuedBy                    String
+  issuedByRole                String
+  issuedAt                    DateTime  @default(now())
+  shipmentCode                String?   @unique
+  driverId                    String?
+  driverName                  String?
+  vehiclePlate                String?
+  scheduledDispatchAt         DateTime?
+  dispatchedBy                String?
+  dispatchedAt                DateTime?
+  etaAt                       DateTime?
+  deliveredAt                 DateTime?
+  handoverRecipientName       String?
+  handoverRecipientIdLast4    String?
+  handoverRecipientMobile     String?
+  handoverSignatureName       String?
+  handoverConditionOk         Boolean   @default(true)
+  handoverNotesAr             String?
+  podPhotoMetadataJson        Json?
+  warrantyActivatedAt         DateTime?
+  exceptionReasonCode         String?
+  exceptionNotesAr            String?
+  exceptionReportedAt         DateTime?
+  source                      String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt                   DateTime  @default(now())
+  updatedAt                   DateTime  @updatedAt
+
+  @@index([status])
+  @@index([driverId])
+  @@index([issuedAt(sort: Desc)])
+}
+
+model DeliveryAuditEvent {
+  id            String   @id @default(cuid())
+  eventId       String   @unique
+  eventType     String
+  permitCode    String?
+  orderCode     String
+  doorCode      String?
+  actorId       String
+  actorName     String
+  actorRole     String
+  previousState String?
+  nextState     String?
+  reasonAr      String
+  detailsJson   Json?
+  source        String   @default("SEEDED") // SEEDED | LIVE
+  occurredAt    DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([permitCode])
+  @@index([orderCode])
+}
+
+// ============================================================================
+// SCREEN 16-CATALOG: PRODUCT MASTER DATA, CONFIGURATOR RULES & BOM STUDIO (/catalog-studio)
+// ============================================================================
+
+model CatalogStudioState {
+  id                         String   @id @default("singleton")
+  currentPublishedVersion    String   @default("CAT-V2")
+  activeDraftCode            String   @default("DRAFT-CAT-V3")
+  publishedSnapshotJson      Json
+  draftSnapshotJson          Json
+  draftUpdatedAt             DateTime @default(now())
+  draftUpdatedBy             String   @default("م. عبدالكريم السديري")
+  lastPublishIdempotencyKey  String?
+  approvedOrderSnapshotsJson Json
+  updatedAt                  DateTime @updatedAt
+}
+
+model CatalogStudioVersion {
+  id                  String   @id @default(cuid())
+  versionCode         String   @unique
+  previousVersionCode String?
+  status              String   @default("PUBLISHED") // PUBLISHED | SUPERSEDED
+  summaryAr           String
+  changedItemsCount   Int      @default(0)
+  diffSummaryJson     Json
+  snapshotJson        Json
+  publishedBy         String
+  publishedByRole     String
+  publishedAt         DateTime @default(now())
+  idempotencyKey      String?  @unique
+  source              String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([publishedAt(sort: Desc)])
+}
+
+model CatalogStudioAuditEvent {
+  id                String   @id @default(cuid())
+  eventId           String   @unique
+  idempotencyKey    String?  @unique
+  entityType        String   // MODEL | FINISH | LOCK | FRAME_TRIM | MATERIAL | BOM_RULE | ROUTING | COMPATIBILITY | VERSION | DRAFT | IMPORT
+  entityId          String
+  entityCode        String
+  changeType        String
+  oldValueAr        String?
+  newValueAr        String?
+  reasonAr          String?
+  versionOrDraftRef String
+  actorId           String
+  actorName         String
+  actorRole         String
+  detailsJson       Json?
+  source            String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt        DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@index([entityCode])
+}
+
+// ============================================================================
+// SCREEN 17: VISUAL BUSINESS RULES ENGINE, RULE TESTING & STATION CONFIG (/rules)
+// ============================================================================
+
+model RulesStudioState {
+  id                         String   @id @default("singleton")
+  currentPublishedVersion    String   @default("RULES-V2")
+  activeDraftCode            String   @default("RULES-V3-DRAFT")
+  draftRevision              Int      @default(1)
+  publishedSnapshotJson      Json
+  draftSnapshotJson          Json
+  testCasesJson              Json
+  lastTestRunJson            Json?
+  testRunHistoryJson         Json
+  approvedOrderSnapshotsJson Json
+  historicalOperationsJson   Json
+  draftUpdatedAt             DateTime @default(now())
+  draftUpdatedBy             String   @default("م. عبدالكريم السديري")
+  lastPublishIdempotencyKey  String?
+  updatedAt                  DateTime @updatedAt
+}
+
+model RulesStudioVersion {
+  id                    String   @id @default(cuid())
+  versionCode           String   @unique
+  previousVersionCode   String?
+  linkedCatalogVersion  String   @default("CAT-V2")
+  status                String   @default("PUBLISHED") // PUBLISHED | SUPERSEDED
+  summaryAr             String
+  changedItemsCount     Int      @default(0)
+  diffSummaryJson       Json
+  snapshotJson          Json
+  validationSummaryJson Json
+  testRunReferenceJson  Json?
+  publishedBy           String
+  publishedByRole       String
+  publishedAt           DateTime @default(now())
+  idempotencyKey        String?  @unique
+  source                String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([publishedAt(sort: Desc)])
+}
+
+model RulesStudioAuditEvent {
+  id                String   @id @default(cuid())
+  eventId           String   @unique
+  idempotencyKey    String?  @unique
+  entityType        String   // RULE | STATION | STALE_POLICY | WORKER_ASSIGNMENT | DEFECT_REASON | TEST_CASE | TEST_RUN | VERSION | DRAFT | IMPORT
+  entityId          String
+  entityCode        String
+  action            String
+  previousValueAr   String?
+  nextValueAr       String?
+  reasonAr          String?
+  versionOrDraftRef String
+  actorId           String
+  actorName         String
+  actorRole         String
+  detailsJson       Json?
+  source            String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt        DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@index([entityCode])
+}
+
+// ============================================================================
+// SCREEN 18: IDENTITY, USERS, ROLES & ACCESS MANAGEMENT CENTER (/users)
+// ============================================================================
+
+model IamUser {
+  id                  String                  @id @default(cuid())
+  userId              String                  @unique
+  fullName            String
+  mobile              String
+  normalizedMobile    String                  @unique // Canonical +9665XXXXXXXX login identifier
+  email               String?
+  roleId              String                  // 10 canonical SINDEAN role keys
+  accountType         String                  @default("INTERNAL") // INTERNAL | EXTERNAL
+  status              String                  @default("pending_activation") // pending_activation | active | disabled
+  mustChangePassword  Boolean                 @default(true)
+  tempPasswordHash    String?                 // scrypt hash only; NEVER plaintext or exported
+  tempPasswordIssuedAt DateTime?
+  assignedStationId   String?                 // ST-CLADDING | ST-CUTTING | ST-AUTO_LINE | ST-FRAMES | ST-PACKAGING
+  assignedStationCode String?                 // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  linkedCustomerId    String?                 // e.g. BP-CUST-RAYYAN
+  linkedDistributorId String?                 // e.g. BP-DIST-MODERN
+  salesScopeId        String?                 // e.g. SALES-KHALID
+  notesAr             String?
+  lastLoginAt         DateTime?
+  lastRoleChangeAt    DateTime?
+  lastPasswordResetAt DateTime?
+  activatedAt         DateTime?
+  createdBy           String
+  disabledAt          DateTime?
+  disabledBy          String?
+  disabledReasonCode  String?
+  disabledReasonAr    String?
+  source              String                  @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+  sessions            IamUserSession[]
+  bindings            IamUserBinding[]
+  passwordResets      IamPasswordResetEvent[]
+  auditEvents         IamAuditEvent[]
+
+  @@index([roleId])
+  @@index([status])
+  @@index([accountType])
+  @@index([assignedStationCode])
+  @@index([linkedDistributorId])
+  @@index([linkedCustomerId])
+}
+
+model IamUserSession {
+  id                 String    @id @default(cuid())
+  sessionId          String    @unique
+  userRecordId       String
+  user               IamUser   @relation(fields: [userRecordId], references: [id], onDelete: Cascade)
+  userId             String
+  deviceLabelAr      String
+  clientSummaryAr    String
+  ipHint             String?
+  isSimulated        Boolean   @default(true)
+  status             String    @default("active") // active | expired | revoked
+  createdAt          DateTime  @default(now())
+  lastActivityAt     DateTime  @default(now())
+  revokedAt          DateTime?
+  revokedBy          String?
+  revocationReasonAr String?
+  source             String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([userRecordId, status])
+  @@index([userId, status])
+  @@index([lastActivityAt(sort: Desc)])
+}
+
+model IamUserBinding {
+  id             String    @id @default(cuid())
+  bindingId      String    @unique
+  userRecordId   String
+  user           IamUser   @relation(fields: [userRecordId], references: [id], onDelete: Cascade)
+  userId         String
+  bindingType    String    // STATION | CUSTOMER | DISTRIBUTOR | SALES_SCOPE
+  entityId       String
+  entityCode     String
+  entityNameAr   String
+  activeFrom     DateTime  @default(now())
+  activeUntil    DateTime?
+  isCurrent      Boolean   @default(true)
+  assignedBy     String
+  changeReasonAr String?
+  source         String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([userRecordId, isCurrent])
+  @@index([userId, bindingType, isCurrent])
+}
+
+model IamPasswordResetEvent {
+  id              String    @id @default(cuid())
+  resetId         String    @unique
+  idempotencyKey  String?   @unique
+  userRecordId    String
+  user            IamUser   @relation(fields: [userRecordId], references: [id], onDelete: Cascade)
+  userId          String
+  requestedById   String
+  requestedByName String
+  requestedByRole String
+  status          String    @default("pending_change") // pending_change | completed | superseded
+  reasonAr        String?
+  createdAt       DateTime  @default(now())
+  completedAt     DateTime?
+  source          String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([userRecordId, createdAt(sort: Desc)])
+}
+
+model IamAuditEvent {
+  id                 String   @id @default(cuid())
+  eventId            String   @unique
+  idempotencyKey     String?  @unique
+  targetUserRecordId String?
+  targetUser         IamUser? @relation(fields: [targetUserRecordId], references: [id], onDelete: SetNull)
+  targetUserId       String
+  targetUserName     String
+  targetUserRole     String
+  action             String
+  actorId            String
+  actorName          String
+  actorRole          String
+  previousValueAr    String?
+  nextValueAr        String?
+  reasonAr           String?
+  sessionRef         String?
+  detailsJson        Json?
+  source             String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt         DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([targetUserId])
+  @@index([action])
+  @@index([actorRole])
+}
+
+// ============================================================================
+// SCREEN 19: NOTIFICATION CENTER, WHATSAPP TEMPLATE STUDIO & DELIVERY LOG (/notifications)
+// ============================================================================
+
+model CommsBusinessEvent {
+  id            String                  @id @default(cuid())
+  eventId       String                  @unique
+  eventType     String                  // order.submitted | order.correction_requested | order.approved | order.rejected | order.ready | order.delivered | revision.updated | ...
+  subEventType  String?                 // e.g. revision.submitted | revision.awaiting_approval | revision.approved | revision.rejected
+  entityType    String                  // ORDER | DOOR | REVISION | PAYMENT | QUALITY | INVENTORY | SYSTEM
+  entityId      String
+  orderCode     String?
+  doorCode      String?
+  revisionCode  String?
+  actorId       String
+  actorName     String
+  actorRole     String
+  payloadJson   Json
+  status        String                  @default("RECORDED") // RECORDED | SIMULATED | ARCHIVED
+  isSimulated   Boolean                 @default(false)
+  source        String                  @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt    DateTime                @default(now())
+  notifications CommsUserNotification[]
+  attempts      CommsMessageAttempt[]
+
+  @@index([eventType])
+  @@index([orderCode])
+  @@index([occurredAt(sort: Desc)])
+}
+
+model CommsUserNotification {
+  id                  String              @id @default(cuid())
+  notificationId      String              @unique
+  eventRecordId       String?
+  event               CommsBusinessEvent? @relation(fields: [eventRecordId], references: [id], onDelete: SetNull)
+  eventId             String
+  eventType           String
+  recipientUserId     String
+  recipientRole       String
+  linkedDistributorId String?
+  linkedCustomerId    String?
+  salesScopeId        String?
+  stationScopeCode    String?
+  category            String              // orders | approvals | corrections | revisions | production | quality | inventory | payments | delivery | system
+  severity            String              @default("normal") // normal | important | urgent
+  titleAr             String
+  messageAr           String
+  orderCode           String?
+  doorCode            String?
+  revisionCode        String?
+  sourceLabelAr       String
+  actionType          String
+  actionLabelAr       String
+  actionTarget        String
+  requiresAction      Boolean             @default(true)
+  actionState         String              @default("OPEN") // OPEN | COMPLETED | EXPIRED | UNAVAILABLE_ENTITY
+  isSimulated         Boolean             @default(false)
+  readAt              DateTime?
+  source              String              @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt           DateTime            @default(now())
+
+  @@index([recipientUserId, createdAt(sort: Desc)])
+  @@index([recipientRole])
+  @@index([category])
+  @@index([readAt])
+  @@index([orderCode])
+}
+
+model CommsWhatsappTemplate {
+  id               String                 @id @default(cuid())
+  templateId       String                 @unique
+  templateCode     String                 @unique
+  nameAr           String
+  eventType        String
+  revisionSubEvent String?                // revision.submitted | revision.awaiting_approval | revision.approved | revision.rejected
+  descriptionAr    String
+  language         String                 @default("ar")
+  recipientType    String                 @default("CUSTOMER") // CUSTOMER | DISTRIBUTOR | SALES_REP | COORDINATOR | INTERNAL_STAFF
+  internalHeaderAr String?
+  status           String                 @default("DRAFT") // DRAFT | ACTIVE_SIMULATION | ARCHIVED
+  activeVersionId  String?
+  draftBody        String
+  draftUpdatedAt   DateTime               @default(now())
+  draftUpdatedBy   String
+  isDirtyDraft     Boolean                @default(false)
+  source           String                 @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  versions         CommsTemplateVersion[]
+  attempts         CommsMessageAttempt[]
+
+  @@index([eventType])
+  @@index([status])
+}
+
+model CommsTemplateVersion {
+  id                    String                @id @default(cuid())
+  versionId             String                @unique
+  templateRecordId      String
+  template              CommsWhatsappTemplate @relation(fields: [templateRecordId], references: [id], onDelete: Cascade)
+  templateId            String
+  versionNumber         Int
+  body                  String
+  variablesJson         Json
+  validationStatus      String                @default("VALID") // VALID | NEEDS_REVIEW | INVALID
+  validationSummaryJson Json
+  createdBy             String
+  createdByRole         String
+  changeNoteAr          String?
+  createdAt             DateTime              @default(now())
+  activatedAt           DateTime?
+  source                String                @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+
+  @@index([templateRecordId, versionNumber(sort: Desc)])
+  @@index([templateId])
+}
+
+model CommsMessageAttempt {
+  id                     String                 @id @default(cuid())
+  attemptId              String                 @unique
+  idempotencyLogicalKey  String
+  eventRecordId          String?
+  event                  CommsBusinessEvent?    @relation(fields: [eventRecordId], references: [id], onDelete: SetNull)
+  eventId                String
+  eventType              String
+  templateRecordId       String?
+  template               CommsWhatsappTemplate? @relation(fields: [templateRecordId], references: [id], onDelete: SetNull)
+  templateId             String
+  templateCode           String
+  templateNameAr         String
+  templateVersionId      String
+  recipientRef           String
+  recipientNameAr        String
+  recipientMaskedContact String
+  recipientType          String                 // CUSTOMER | DISTRIBUTOR | SALES_REP | COORDINATOR | INTERNAL_STAFF
+  linkedDistributorId    String?
+  linkedCustomerId       String?
+  orderCode              String
+  renderedMessage        String                 // FROZEN snapshot at attempt time — NEVER altered by later template edits!
+  channel                String                 @default("WHATSAPP_SIMULATION") // WHATSAPP_SIMULATION | WHATSAPP_HISTORICAL_EXAMPLE
+  mode                   String                 @default("SIMULATION") // SIMULATION | HISTORICAL_EXAMPLE
+  status                 String                 @default("MOCK_SENT") // MOCK_SENT ("وهمي") | FAILED ("فشل") | SENT_EXAMPLE ("أُرسل — مثال توضيحي")
+  failureReasonCode      String?
+  failureReasonAr        String?
+  resultSourceAr         String
+  initiatedById          String
+  initiatedByName        String
+  initiatedByRole        String
+  previousAttemptId      String?
+  retryReasonAr          String?
+  isHistoricalExample    Boolean                @default(false)
+  source                 String                 @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  attemptedAt            DateTime               @default(now())
+
+  @@index([idempotencyLogicalKey])
+  @@index([orderCode])
+  @@index([eventType])
+  @@index([status])
+  @@index([templateId])
+  @@index([attemptedAt(sort: Desc)])
+}
+
+model CommsNotificationPolicy {
+  id                      String   @id @default(cuid())
+  eventType               String   @unique
+  internalEnabled         Boolean  @default(true)
+  internalTargetRolesJson Json
+  whatsappEnabled         Boolean  @default(false)
+  whatsappTemplateId      String?
+  defaultRecipientType    String   @default("CUSTOMER")
+  requireHumanReview      Boolean  @default(true)
+  isSensitive             Boolean  @default(false)
+  duplicatePolicy         String   @default("BLOCK_EXACT") // BLOCK_EXACT | WARN_AND_CONFIRM | ALLOW_RETRY_ONLY
+  updatedBy               String
+  updatedAt               DateTime @updatedAt
+}
+
+model CommsAuditEvent {
+  id              String   @id @default(cuid())
+  auditId         String   @unique
+  idempotencyKey  String?  @unique
+  action          String
+  entityType      String   // TEMPLATE | TEMPLATE_VERSION | NOTIFICATION | ATTEMPT | POLICY | IMPORT | DEMO
+  entityId        String
+  templateCode    String?
+  versionId       String?
+  orderCode       String?
+  actorId         String
+  actorName       String
+  actorRole       String
+  previousValueAr String?
+  nextValueAr     String?
+  detailsJson     Json?
+  source          String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  occurredAt      DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@index([templateCode])
+}
+
+// ============================================================================
+// SCREEN 20: DEALER & CUSTOMER SELF-SERVICE PORTAL (/portal)
+// ============================================================================
+
+model PortalOrderRecord {
+  id                    String    @id @default(cuid())
+  orderCode             String    @unique
+  customerPartyId       String
+  customerName          String
+  distributorPartyId    String?
+  distributorName       String?
+  billingPartyId        String
+  billingPartyType      String    // CUSTOMER | DISTRIBUTOR
+  salesRepName          String?
+  projectName           String
+  city                  String
+  orderStatus           String    // DRAFT | SUBMITTED | CORRECTION_REQUIRED | IN_REVIEW | AWAITING_APPROVAL | APPROVED | IN_PRODUCTION | QUALITY_CHECK | READY | ARRANGING_DELIVERY | DELIVERED | CANCELLED | REJECTED
+  specVersion           String    @default("SPEC-V1 / R01")
+  revisionsJson         Json?
+  orderCreatedAt        DateTime  @default(now())
+  expectedReadyAt       DateTime?
+  expectedDeliveryAt    DateTime?
+  confirmedDeliveryAt   DateTime?
+  latestEventAt         DateTime  @default(now())
+  approvedTotalMinor    Int       @default(0) // Integer halalas (1 SAR = 100 halala)
+  confirmedPaidMinor    Int       @default(0)
+  pendingPaidMinor      Int       @default(0)
+  currentlyDueMinor     Int       @default(0)
+  paymentTermsAr        String?
+  doorUnitsJson         Json
+  timelineEventsJson    Json
+  correctionDetailsJson Json?
+  source                String    @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([distributorPartyId])
+  @@index([customerPartyId])
+  @@index([billingPartyId])
+  @@index([orderStatus])
+  @@index([latestEventAt(sort: Desc)])
+}
+
+model PortalOrderDraft {
+  id                String   @id @default(cuid())
+  draftId           String   @unique
+  cpqDraftCode      String?
+  ownerAccountId    String
+  createdByUserId   String
+  title             String
+  projectHint       String?
+  configurationJson Json
+  status            String   @default("DRAFT") // DRAFT | CORRECTION_DRAFT
+  source            String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([ownerAccountId, updatedAt(sort: Desc)])
+}
+
+model PortalSavedTemplate {
+  id                        String   @id @default(cuid())
+  templateId                String   @unique
+  ownerAccountId            String
+  createdByUserId           String
+  title                     String
+  descriptionAr             String?
+  configurationSnapshotJson Json
+  historicallyUsedInOrder   Boolean  @default(false)
+  source                    String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  @@index([ownerAccountId, updatedAt(sort: Desc)])
+}
+
+model PortalPaymentRecord {
+  id                     String    @id @default(cuid())
+  paymentId              String    @unique
+  idempotencyKey         String?   @unique
+  orderCode              String
+  payerAccountId         String
+  payerName              String
+  submittedByUserId      String
+  submittedByName        String
+  amountMinor            Int       // Integer halalas
+  method                 String    // BANK_TRANSFER | CASH_WITH_REP | POS_MADA | CERTIFIED_CHEQUE
+  reference              String
+  paidAt                 DateTime  @default(now())
+  recordedAt             DateTime  @default(now())
+  status                 String    @default("PENDING_CONFIRMATION") // PENDING_CONFIRMATION | CONFIRMED | REJECTED
+  confirmedAt            DateTime?
+  confirmedBy            String?
+  confirmationReference  String?
+  rejectedAt             DateTime?
+  rejectionReasonAr      String?
+  receiptMetadataJson    Json?
+  notesAr                String?
+  linkedFinancePaymentId String?
+  source                 String    @default("SEEDED") // SEEDED | LIVE | DEMO_TOOL | IMPORTED_JSON
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  @@index([payerAccountId, recordedAt(sort: Desc)])
+  @@index([orderCode])
+  @@index([status])
+}
+
+model PortalSupportTicket {
+  id              String                 @id @default(cuid())
+  ticketId        String                 @unique
+  orderCode       String
+  ownerAccountId  String
+  submittedByUserId String
+  submittedByName String
+  category        String                 // GENERAL_NOTE | ORDER_INQUIRY | MANUFACTURING_COMPLAINT | SPEC_NOTE | DELIVERY_ISSUE | DOCUMENTS_ISSUE | SUGGESTION | OTHER
+  title           String
+  description     String
+  contactPhone    String?
+  attachmentsJson Json
+  status          String                 @default("NEW") // NEW | IN_REVIEW | AWAITING_INFO | RESOLVED | CLOSED
+  source          String                 @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  messages        PortalSupportMessage[]
+
+  @@index([ownerAccountId, updatedAt(sort: Desc)])
+  @@index([orderCode])
+  @@index([status])
+}
+
+model PortalSupportMessage {
+  id                    String              @id @default(cuid())
+  messageId             String              @unique
+  ticketRecordId        String
+  ticket                PortalSupportTicket @relation(fields: [ticketRecordId], references: [id], onDelete: Cascade)
+  ticketId              String
+  authorId              String
+  authorName            String
+  authorType            String              // USER | FACTORY_SUPPORT
+  message               String
+  isSimulatedStaffReply Boolean             @default(false)
+  source                String              @default("SEEDED") // SEEDED | LIVE | DEMO_TOOL | IMPORTED_JSON
+  createdAt             DateTime            @default(now())
+
+  @@index([ticketRecordId, createdAt])
+  @@index([ticketId])
+}
+
+model PortalNotification {
+  id              String    @id @default(cuid())
+  notificationId  String    @unique
+  recipientUserId String
+  ownerAccountId  String
+  eventType       String    // order.correction_requested | order.approved | order.production_progress | order.ready | payment.pending | payment.confirmed | support.updated | delivery.eta_updated
+  orderCode       String?
+  ticketId        String?
+  paymentId       String?
+  titleAr         String
+  messageAr       String
+  actionType      String    // OPEN_CORRECTION | OPEN_ORDER | OPEN_PAYMENTS | OPEN_TICKET | OPEN_FINISHES
+  actionLabelAr   String
+  actionTarget    String
+  requiresAction  Boolean   @default(false)
+  actionCompleted Boolean   @default(false)
+  readAt          DateTime?
+  isSimulated     Boolean   @default(false)
+  source          String    @default("SEEDED") // SEEDED | LIVE | DEMO_TOOL | IMPORTED_JSON
+  createdAt       DateTime  @default(now())
+
+  @@index([recipientUserId, createdAt(sort: Desc)])
+  @@index([ownerAccountId])
+  @@index([readAt])
+}
+
+model PortalDemoOverride {
+  id                  String   @id @default("singleton")
+  finishOverridesJson Json
+  updatedAt           DateTime @updatedAt
+}
+
+model PortalUserPreference {
+  userId      String   @id
+  theme       String   @default("light") // light | dark
+  compactView Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+}
+
+// ============================================================================
+// SCREEN 21: PUBLIC ORDER TRACKING & CUSTOMER DELIVERY JOURNEY (/track)
+// ============================================================================
+
+model PublicTrackingLink {
+  id             String    @id @default(cuid())
+  trackingLinkId String    @unique
+  orderCode      String
+  tokenHash      String    @unique // SHA-256 hex digest — raw secrets are never persisted for live CSPRNG links
+  tokenPrefix    String    // Non-secret audit hint for staff only (NEVER sent to public page)
+  scenarioKey    String?   // Non-null only for ?demo=1 presets
+  allowedScope   String    @default("PUBLIC_ORDER_TRACKING")
+  isDemoLink     Boolean   @default(false)
+  issuedAt       DateTime  @default(now())
+  issuedBy       String    @default("SYSTEM")
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  revokedBy      String?
+  revokeReasonAr String?
+  lastAccessedAt DateTime?
+  accessCount    Int       @default(0)
+  source         String    @default("SEEDED") // SEEDED | LIVE
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([orderCode])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model PublicTrackingOrderSnapshot {
+  id                           String    @id @default(cuid())
+  orderCode                    String    @unique
+  rawCustomerName              String    // Strictly masked server-side before returning to public clients
+  overallLifecycleState        String    // RECEIVED | IN_REVIEW | CORRECTION_REQUIRED | APPROVED | IN_PRODUCTION | READY | DELIVERED | REJECTED | CANCELLED
+  stationVisibilityPolicy      String    @default("SHOW_ALLOWED_STATIONS") // SHOW_ALLOWED_STATIONS | SIMPLIFIED_PRODUCTION
+  reconcileWithProductionBoard Boolean   @default(false)
+  expectedReadyAt              DateTime?
+  expectedReadyConfidence      String    @default("ESTIMATED") // ESTIMATED | CONFIRMED | UNAVAILABLE
+  expectedDeliveryAt           DateTime?
+  expectedDeliveryConfidence   String    @default("UNAVAILABLE") // ESTIMATED | CONFIRMED | UNAVAILABLE
+  lastPublicUpdateAt           DateTime?
+  stageTimestampsJson          Json
+  specialNoticeAr              String?
+  doorUnitsJson                Json      // Strictly public-safe units: zero financials, workers, BOM, or internal defects
+  source                       String    @default("SEEDED") // SEEDED | LIVE
+  createdAt                    DateTime  @default(now())
+  updatedAt                    DateTime  @updatedAt
+
+  @@index([overallLifecycleState])
+}
+
+model PublicTrackingConfig {
+  id                           String   @id @default("singleton")
+  factoryDisplayNameAr         String   @default("مصنع سنديان لأبواب WPC")
+  factorySubtitleAr            String   @default("تابع مراحل طلب أبوابك من الاعتماد حتى التسليم.")
+  factoryWhatsAppNumber        String?  // E.164 digits e.g. +9665XXXXXXXX — strictly server-configured, NEVER from URL
+  factoryWhatsAppMode          String   @default("UNCONFIGURED") // CONFIGURED | UNCONFIGURED
+  defaultTokenTtlDays          Int      @default(30)
+  rateLimitMaxPerMinute        Int      @default(60)
+  unifyInvalidAndExpiredErrors Boolean  @default(false)
+  updatedAt                    DateTime @updatedAt
+}
+
+model PublicTrackingRateLimit {
+  key             String    @id
+  attempts        Int       @default(0)
+  windowStartedAt DateTime  @default(now())
+  blockedUntil    DateTime?
+  updatedAt       DateTime  @updatedAt
+}
+
+// ============================================================================
+// SCREEN 22: MANUFACTURING ANALYTICS & EXECUTIVE REPORTING CENTER (/reports)
+// ============================================================================
+
+model AnalyticsParty {
+  id          String   @id @default(cuid())
+  partyId     String   @unique
+  partyType   String   // CUSTOMER | DISTRIBUTOR | SALES_REP
+  displayName String
+  city        String?
+  source      String   @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([partyType])
+}
+
+model AnalyticsOrderRecord {
+  id                         String    @id @default(cuid())
+  orderId                    String    @unique
+  customerId                 String
+  customerName               String
+  distributorId              String?
+  distributorName            String?
+  salesRepresentativeId      String?
+  salesRepresentativeName    String?
+  city                       String    @default("الرياض")
+  status                     String    // SUBMITTED | IN_REVIEW | CORRECTION_REQUIRED | AWAITING_APPROVAL | APPROVED | IN_PRODUCTION | READY | DELIVERED | REJECTED | CANCELLED
+  specVersion                String    @default("SPEC-V1")
+  createdAtEvent             DateTime
+  submittedAt                DateTime?
+  approvedAt                 DateTime?
+  readyAt                    DateTime? // Strictly null until ALL doors pass QC!
+  deliveredAt                DateTime?
+  baseApprovedTotalMinor     Int       @default(0) // Integer halalas, incl. 15% VAT
+  approvedRevisionDeltaMinor Int       @default(0)
+  approvedTotalMinor         Int       @default(0) // Current approved commercial value (NOT accounting revenue)
+  vatRateBps                 Int       @default(1500)
+  confirmedPaidMinor         Int       @default(0)
+  pendingPaidMinor           Int       @default(0)
+  doorCount                  Int       @default(0)
+  hasRework                  Boolean   @default(false)
+  hasMaterialShortageNote    Boolean   @default(false)
+  revisionsJson              Json      // AnalyticsApprovedRevision[]
+  doorsJson                  Json      // AnalyticsDoorUnit[]
+  source                     String    @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+
+  @@index([status])
+  @@index([createdAtEvent(sort: Desc)])
+  @@index([approvedAt(sort: Desc)])
+  @@index([readyAt(sort: Desc)])
+  @@index([distributorId])
+  @@index([salesRepresentativeId])
+}
+
+model AnalyticsStationOperation {
+  id                 String    @id @default(cuid())
+  operationId        String    @unique
+  doorId             String
+  orderId            String
+  stationId          String    // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING (5 stations strictly)
+  operatorName       String?
+  startedAt          DateTime
+  completedAt        DateTime?
+  activeDurationMs   Int       // Active working time ONLY (strictly excludes pausedDurationMs & queueDurationMs)
+  pausedDurationMs   Int       @default(0)
+  queueDurationMs    Int       @default(0)
+  expectedDurationMs Int       // Historical frozen reference duration at operation start
+  isRework           Boolean   @default(false)
+  status             String    @default("COMPLETED") // COMPLETED | ACTIVE | PAUSED | FAILED | CANCELLED
+  source             String    @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt          DateTime  @default(now())
+
+  @@index([stationId, completedAt(sort: Desc)])
+  @@index([orderId])
+  @@index([doorId])
+  @@index([status])
+}
+
+model AnalyticsQualityInspection {
+  id                     String   @id @default(cuid())
+  inspectionId           String   @unique
+  doorId                 String
+  orderId                String
+  modelId                String   // FLAT | LINE-H | GLASS-S
+  finishId               String   // snow_white | light_oak | natural_teak | charcoal_gray | dark_walnut
+  attemptNumber          Int      @default(1)
+  inspectedAt            DateTime
+  result                 String   // PASSED | FAILED
+  rejectionReasonIdsJson Json     // string[]
+  responsibleStationId   String?  // CLADDING | CUTTING | AUTO_LINE | FRAMES | PACKAGING
+  reworkStartStationId   String?  // Distinct from responsibleStationId!
+  passedAfterRework      Boolean  @default(false)
+  inspectorName          String?
+  notesAr                String?
+  source                 String   @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt              DateTime @default(now())
+
+  @@index([inspectedAt(sort: Desc)])
+  @@index([doorId])
+  @@index([orderId])
+  @@index([result])
+}
+
+model AnalyticsMaterialMovement {
+  id             String   @id @default(cuid())
+  movementId     String   @unique
+  materialId     String
+  materialCode   String
+  materialNameAr String
+  category       String   // RAW_MATERIALS | DECORATIVE_FILMS | LOCKS | HINGES | ARCHITRAVES | RUBBER | PACKAGING
+  movementType   String   // PRODUCTION_ISSUE | MATERIAL_RETURN | RESERVATION_ONLY | SUPPLY_RECEIPT
+  quantity       Float
+  unit           String   // قطعة | متر | متر مربع
+  orderId        String?
+  reasonAr       String
+  occurredAt     DateTime
+  source         String   @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt      DateTime @default(now())
+
+  @@index([materialId, occurredAt(sort: Desc)])
+  @@index([movementType])
+  @@index([occurredAt(sort: Desc)])
+}
+
+model AnalyticsMaterialConsumption {
+  id                    String   @id @default(cuid())
+  consumptionId         String   @unique
+  materialId            String
+  materialCode          String
+  materialNameAr        String
+  category              String
+  unit                  String   // قطعة | متر | متر مربع
+  orderId               String
+  doorId                String?
+  bomStandardQuantity   Float
+  bomStandardWasteRate  Float    // Decimal ratio e.g. 0.08 = 8% (NEVER treated as actual waste!)
+  actualUsedQuantity    Float
+  measuredWasteQuantity Float?   // Nullable: null means actual waste was NOT measured!
+  hasMeasuredWaste      Boolean  @default(false)
+  recordedAt            DateTime
+  source                String   @default("SEEDED") // SEEDED | LIVE_SYNC | IMPORTED_JSON
+  createdAt             DateTime @default(now())
+
+  @@index([materialId, recordedAt(sort: Desc)])
+  @@index([recordedAt(sort: Desc)])
+  @@index([hasMeasuredWaste])
+}
+
+model AnalyticsAuditEvent {
+  id          String   @id @default(cuid())
+  eventId     String   @unique
+  action      String   // IMPORT_JSON | RESET_DEMO | REFRESH_SNAPSHOT
+  actorName   String
+  actorRole   String
+  summaryAr   String
+  detailsJson Json?
+  occurredAt  DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+}
+
+// ============================================================================
+// SCREEN 23: CENTRAL AUDIT TRAIL & OPERATIONAL TRACEABILITY CENTER (/audit)
+// ============================================================================
+
+model CentralAuditActorProfile {
+  id                 String   @id @default(cuid())
+  actorId            String   @unique
+  displayName        String
+  currentRoleKey     String   // Current live role — NEVER overwrites historical actorRoleSnapshot!
+  currentRoleLabelAr String
+  currentStationCode String?  // Current station — NEVER overwrites historical actorScopeSnapshot!
+  currentStationAr   String?
+  accountStatus      String   @default("ACTIVE") // ACTIVE | DISABLED
+  disabledAt         DateTime?
+  disabledReasonAr   String?
+  recordOrigin       String   @default("SEEDED") // SEEDED | LIVE_SYNC | DEMO_SIMULATION
+  updatedAt          DateTime @updatedAt
+
+  @@index([currentRoleKey])
+  @@index([accountStatus])
+}
+
+model CentralAuditEvent {
+  id                       String   @id @default(cuid())
+  eventId                  String   @unique
+  sequenceNo               Int      @default(autoincrement())
+  eventType                String
+  eventCategory            String   // ORDERS | REVISIONS | PRODUCTION | QUALITY | INVENTORY | FINANCE | CATALOG_RULES | USERS_SECURITY | COMMUNICATIONS | DELIVERY
+  operationGroup           String   // APPROVE | REJECT | UPDATE | CREATE | DISABLE | ISSUE_STOCK | COLLECT | OPERATE | INSPECT | PUBLISH | SECURITY
+  eventStatus              String   // SUCCESS | REJECTED | FAILED | SIMULATION
+  occurredAt               DateTime
+  recordedAt               DateTime
+  actorId                  String
+  actorDisplayNameSnapshot String
+  actorRoleSnapshot        String
+  actorRoleLabelArSnapshot String
+  actorScopeSnapshot       String?
+  entityType               String   // ORDER | DOOR | MATERIAL | PAYMENT | RULE | MODEL | STATION | USER | TEMPLATE | DOCUMENT
+  entityId                 String
+  entityDisplayLabel       String
+  relatedOrderId           String?
+  operation                String
+  summary                  String
+  reason                   String?
+  sourceModule             String
+  sourceEventId            String
+  dedupeKey                String   @unique // `${sourceModule}::${sourceEventId}` prevents duplicate ingestion
+  correlationId            String?
+  causationEventId         String?
+  beforeJson               Json?
+  afterJson                Json?
+  changesJson              Json?
+  metadataJson             Json?
+  hasFullSnapshot          Boolean  @default(false)
+  isSimulation             Boolean  @default(false)
+  isSecuritySensitive      Boolean  @default(false)
+  schemaVersion            String   @default("23.1.0")
+  recordOrigin             String   @default("SEEDED") // SEEDED | LIVE_SYNC | DEMO_SIMULATION | IMPORTED_JSON
+  createdAt                DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc), sequenceNo(sort: Desc)])
+  @@index([eventCategory])
+  @@index([operationGroup])
+  @@index([eventStatus])
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@index([relatedOrderId])
+  @@index([correlationId])
+  @@index([recordOrigin])
+}
+
+// ============================================================================
+// SCREEN 25: WORKFLOW CONTROL CENTER & PROCESS ORCHESTRATION (/workflow)
+// ============================================================================
+
+model WorkflowDefinition {
+  id                  String   @id @default(cuid())
+  workflowDefinitionId String  @unique // e.g. WF-DEF-SINDEAN-V2
+  name                String
+  version             String   // e.g. 2.1.0
+  status              String   @default("PUBLISHED") // PUBLISHED | DEPRECATED
+  effectiveAt         DateTime
+  stagesJson          Json
+  transitionRulesJson Json
+  exceptionPathsJson  Json
+  notesAr             String?
+  source              String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([status, effectiveAt(sort: Desc)])
+}
+
+model WorkflowInstance {
+  id                        String                  @id @default(cuid())
+  workflowInstanceId        String                  @unique // e.g. WFI-2026-0042
+  workflowDefinitionId      String
+  workflowDefinitionVersion String                  // Frozen at instance creation (e.g. 2.1.0 or 1.4.0)
+  commercialOrderId         String                  @unique // e.g. ORD-2026-0042
+  customerName              String
+  distributorName           String?
+  salesRepName              String
+  city                      String                  @default("الرياض")
+  priority                  String                  @default("normal") // urgent | high | normal | low
+  overallStatus             String                  // DRAFT | SUBMITTED | IN_REVIEW | CORRECTION_REQUIRED | AWAITING_APPROVAL | APPROVED | IN_PRODUCTION | QUALITY_CHECK | READY_FOR_DELIVERY | DELIVERED | REJECTED | CANCELLED
+  currentMajorStage         String                  // CREATION | REVIEW | APPROVAL | PRODUCTION | QUALITY | DELIVERY
+  specVersion               String                  @default("SPEC-V1 / R01")
+  totalDoors                Int                     @default(0)
+  readyDoors                Int                     @default(0)
+  inProductionDoors         Int                     @default(0)
+  inQualityDoors            Int                     @default(0)
+  reworkDoors               Int                     @default(0)
+  heldDoors                 Int                     @default(0)
+  workOrderIdsJson          Json                    // string[]
+  doorBreakdownJson         Json                    // WorkflowDoorSnapshot[]
+  financialSnapshotJson     Json                    // WorkflowFinancialSnapshot (integer halalas)
+  revisionSnapshotJson      Json?                   // WorkflowRevisionSnapshot | null
+  materialSnapshotJson      Json?                   // WorkflowMaterialSnapshot | null
+  startedAt                 DateTime
+  completedAt               DateTime?
+  latestEventAt             DateTime
+  latestEventSummaryAr      String
+  source                    String                  @default("SEEDED") // SEEDED | LIVE | DEMO_SIMULATION | IMPORTED_JSON
+  stages                    WorkflowStageInstance[]
+  tasks                     WorkflowTask[]
+  blockers                  WorkflowBlocker[]
+  events                    WorkflowEvent[]
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
+
+  @@index([currentMajorStage])
+  @@index([overallStatus])
+  @@index([latestEventAt(sort: Desc)])
+  @@index([source])
+}
+
+model WorkflowStageInstance {
+  id                 String           @id @default(cuid())
+  stageInstanceId    String           @unique
+  workflowInstanceId String
+  workflowInstance   WorkflowInstance @relation(fields: [workflowInstanceId], references: [workflowInstanceId], onDelete: Cascade)
+  stageCode          String           // CREATION | REVIEW | APPROVAL | PRODUCTION | QUALITY | DELIVERY
+  status             String           // COMPLETED | CURRENT | AWAITING_ACTION | STOPPED | DELAYED | UPCOMING | NOT_APPLICABLE
+  responsibleRole    String
+  substageSummaryAr  String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  source             String           @default("SEEDED")
+
+  @@unique([workflowInstanceId, stageCode])
+  @@index([workflowInstanceId])
+  @@index([stageCode, status])
+}
+
+model WorkflowTask {
+  id                    String           @id @default(cuid())
+  taskId                String           @unique
+  workflowInstanceId    String
+  workflowInstance      WorkflowInstance @relation(fields: [workflowInstanceId], references: [workflowInstanceId], onDelete: Cascade)
+  commercialOrderId     String
+  entityType            String           // ORDER | WORK_ORDER | BATCH | DOOR | MATERIAL | PAYMENT | REVISION | QUALITY | DELIVERY
+  entityId              String
+  title                 String
+  description           String
+  taskType              String           // ORDER_REVIEW | CORRECTION_FIX | APPROVAL_DECISION | WORK_ORDER_PLAN | WORK_ORDER_RELEASE | MATERIAL_SHORTAGE | REVISION_REVIEW | QUALITY_INSPECTION | REWORK_FOLLOWUP | PAYMENT_CONFIRMATION | DELIVERY_CLEARANCE | COORDINATION
+  departmentCode        String           // SALES_DISTRIBUTOR | COORDINATION_REVIEW | FACTORY_MANAGEMENT | PRODUCTION_WO | WAREHOUSE_MATERIALS | QUALITY | FINANCE_DELIVERY
+  requiredPermission    String
+  requiredStationCode   String?
+  assignedRole          String
+  assignedUserId        String?
+  assignedUserName      String?
+  priority              String           @default("normal") // urgent | high | normal | low
+  status                String           @default("READY") // NEW | READY | IN_PROGRESS | WAITING_DEPENDENCY | BLOCKED | COMPLETED | CANCELLED | REASSIGNED
+  waitingReasonAr       String?
+  actionLabelAr         String
+  actionScreenCode      String
+  actionHref            String
+  coordinationNotesJson Json             // WorkflowCoordinationNote[]
+  slaTargetHours        Int?
+  createdAt             DateTime         @default(now())
+  startedAt             DateTime?
+  dueAt                 DateTime?
+  completedAt           DateTime?
+  isSimulated           Boolean          @default(false)
+  source                String           @default("SEEDED") // SEEDED | LIVE | DEMO_SIMULATION | IMPORTED_JSON
+  updatedAt             DateTime         @updatedAt
+
+  @@index([workflowInstanceId])
+  @@index([commercialOrderId])
+  @@index([departmentCode, status])
+  @@index([assignedUserId])
+  @@index([dueAt])
+  @@index([source])
+}
+
+model WorkflowDependency {
+  id                 String   @id @default(cuid())
+  dependencyId       String   @unique
+  workflowInstanceId String
+  predecessorTaskId  String
+  successorTaskId    String
+  dependencyType     String   // FINISH_TO_START | CONDITION_GATE | APPROVAL_GATE | QUALITY_GATE | PAYMENT_GATE
+  conditionAr        String
+  isBlocking         Boolean  @default(true)
+  status             String   @default("PENDING") // PENDING | SATISFIED | BLOCKED
+  source             String   @default("SEEDED")
+  createdAt          DateTime @default(now())
+
+  @@index([workflowInstanceId])
+  @@index([predecessorTaskId])
+  @@index([successorTaskId])
+}
+
+model WorkflowBlocker {
+  id                     String           @id @default(cuid())
+  blockerId              String           @unique
+  workflowInstanceId     String
+  workflowInstance       WorkflowInstance @relation(fields: [workflowInstanceId], references: [workflowInstanceId], onDelete: Cascade)
+  commercialOrderId      String
+  scope                  String           // ORDER | BATCH | DOORS | TASK
+  affectedEntityType     String
+  affectedEntityId       String
+  affectedUnitsSummaryAr String
+  affectedTaskIdsJson    Json             // string[]
+  category               String           // INCOMPLETE_DATA | CORRECTION_REQUIRED | PENDING_APPROVAL | CONFIG_RULE_BLOCKER | UNRESOLVED_REVISION | WO_NOT_ELIGIBLE | MATERIAL_SHORTAGE | PRODUCTION_HOLD | QUALITY_FAILURE | OPEN_REWORK | PAYMENT_HOLD | MISSING_DOCUMENT | ADMIN_DECISION
+  severity               String           @default("HIGH") // CRITICAL | HIGH | MEDIUM | LOW
+  titleAr                String
+  reasonAr               String
+  detectedByRuleAr       String
+  proposedActionAr       String
+  targetScreenCode       String
+  targetHref             String
+  status                 String           @default("OPEN") // OPEN | IN_TREATMENT | RESOLVED
+  resolutionNoteAr       String?
+  sourceEventId          String?
+  responsibleRole        String
+  responsibleUserId      String?
+  responsibleUserName    String?
+  createdAt              DateTime         @default(now())
+  resolvedAt             DateTime?
+  source                 String           @default("SEEDED") // SEEDED | LIVE | DEMO_SIMULATION | IMPORTED_JSON
+  updatedAt              DateTime         @updatedAt
+
+  @@index([workflowInstanceId])
+  @@index([commercialOrderId])
+  @@index([category, status])
+  @@index([severity])
+  @@index([source])
+}
+
+model WorkflowEvent {
+  id                 String           @id @default(cuid())
+  eventId            String           @unique
+  sequenceNo         Int              @default(autoincrement())
+  workflowInstanceId String
+  workflowInstance   WorkflowInstance @relation(fields: [workflowInstanceId], references: [workflowInstanceId], onDelete: Cascade)
+  commercialOrderId  String
+  taskId             String?
+  eventType          String
+  titleAr            String
+  actorId            String
+  actorNameSnapshot  String
+  actorRoleSnapshot  String
+  actorRoleLabelAr   String
+  occurredAt         DateTime         @default(now())
+  previousState      String?
+  nextState          String?
+  reasonAr           String?
+  sourceModule       String
+  sourceEventId      String
+  dedupeKey          String           @unique
+  correlationId      String?
+  beforeJson         Json?
+  afterJson          Json?
+  isSimulation       Boolean          @default(false)
+  source             String           @default("SEEDED") // SEEDED | LIVE | DEMO_SIMULATION | IMPORTED_JSON
+  createdAt          DateTime         @default(now())
+
+  @@index([workflowInstanceId, occurredAt(sort: Desc), sequenceNo(sort: Desc)])
+  @@index([commercialOrderId])
+  @@index([eventType])
+  @@index([occurredAt(sort: Desc)])
+  @@index([source])
+}
+
+// ============================================================================
+// SCREEN 24-SETTINGS: FACTORY GENERAL SETTINGS & SYSTEM CONFIGURATION (/settings)
+// ============================================================================
+
+model FactorySystemSettings {
+  id                               String   @id @default("singleton")
+  schemaVersion                    String   @default("24.1.0")
+  // 1. Factory Identity & Locale
+  factoryNameAr                    String   @default("مصنع سنديان لأبواب WPC")
+  factoryNameEn                    String   @default("SINDEAN WPC DOORS FACTORY")
+  cityAr                           String   @default("الرياض")
+  industrialZoneAr                 String   @default("المدينة الصناعية الثانية — الرياض")
+  countryAr                        String   @default("المملكة العربية السعودية")
+  commercialRegHintAr              String   @default("سجل صناعي مرجعي — مصنع سنديان (الرياض)")
+  vatRegistrationHint              String   @default("310000000000003 (مرجعي تجريبي)")
+  officialPhone                    String   @default("+966112650000")
+  officialEmail                    String   @default("operations@sindean.sa")
+  timezone                         String   @default("Asia/Riyadh")
+  currencyCode                     String   @default("SAR")
+  currencySymbolAr                 String   @default("ر.س")
+  defaultVatRateBps                Int      @default(1500) // 15% VAT (forward-only; NEVER mutates historical approved orders)
+  warrantyYears                    Int      @default(15)
+  environmentLabelAr               String   @default("بيئة تشغيل مصنع سنديان الموحدة — الرياض")
+  // 2. Working Calendar & Shifts
+  workingCalendarJson              Json
+  // 3. Print, Documents & Legal Disclaimers
+  printSettingsJson                Json
+  // 4. Workflow & Operational SLA Defaults
+  operationalSlaJson               Json
+  // 5. Security & Governance
+  sessionTimeoutMinutes            Int      @default(480)
+  requireReasonForCriticalChanges  Boolean  @default(true)
+  enforceDoubleConfirmForReset     Boolean  @default(true)
+  // Metadata
+  lastSyncedAt                     DateTime @default(now())
+  lastSyncedBy                     String   @default("م. عبدالكريم السديري")
+  updatedBy                        String   @default("م. عبدالكريم السديري")
+  updatedAt                        DateTime @updatedAt
+}
+
+model FactorySettingsSnapshot {
+  id            String   @id @default(cuid())
+  snapshotCode  String   @unique // e.g. CFG-SNAP-2026-001
+  titleAr       String
+  notesAr       String?
+  triggerType   String   @default("MANUAL_BACKUP") // MANUAL_BACKUP | AUTO_BEFORE_RESTORE | IMPORTED_JSON | SEEDED
+  schemaVersion String   @default("24.1.0")
+  payloadJson   Json
+  createdBy     String
+  createdByRole String
+  source        String   @default("SEEDED") // SEEDED | LIVE | IMPORTED_JSON
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt(sort: Desc)])
+  @@index([source])
+}
+
+model FactorySettingsAuditEvent {
+  id                String   @id @default(cuid())
+  eventId           String   @unique
+  sectionCode       String   // IDENTITY | CALENDAR | OPERATIONS_SYNC | FINANCE_INVENTORY | TRACKING_COMMS | PRINT_DOCS | SNAPSHOT_BACKUP | IMPORT_EXPORT
+  action            String
+  actorId           String
+  actorName         String
+  actorRole         String
+  actorRoleLabelAr  String
+  summaryAr         String
+  reasonAr          String
+  beforeJson        Json?
+  afterJson         Json?
+  syncedTargetsJson Json     // string[] e.g. ["10-production-board", "13-delays"]
+  source            String   @default("SEEDED") // SEEDED | LIVE
+  occurredAt        DateTime @default(now())
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([sectionCode])
+  @@index([source])
+}

@@ -1,0 +1,358 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "IBM Plex Sans Arabic", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-display: "Readex Pro", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-stone-alabaster: #FAF8F5;
+  --color-stone-warm: #F2EDE6;
+  --color-stone-sand: #E6DDD1;
+  --color-oak-ink: #171412;
+  --color-oak-charcoal: #221E1B;
+  --color-oak-muted: #5C534B;
+
+  --color-bronze-400: #D19A5E;
+  --color-bronze-500: #B87A3D;
+  --color-bronze-600: #99612B;
+  --color-bronze-700: #7B4C1F;
+
+  --color-emerald-industrial: #0E6B4E;
+  --color-emerald-bright: #10B981;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-stone-alabaster);
+    color: var(--color-oak-ink);
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
+  /* Unified accessible focus ring across all SINDEAN interactive controls */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #B87A3D;
+    outline-offset: 2px;
+  }
+}
+
+/* Sleek architectural dark-sidebar scrollbar (prevents harsh OS scrollbar chrome on Windows) */
+.sindean-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(209, 154, 94, 0.28) transparent;
+}
+
+.sindean-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.sindean-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sindean-sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(209, 154, 94, 0.24);
+  border-radius: 9999px;
+}
+
+.sindean-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(209, 154, 94, 0.45);
+}
+
+/* Subtle horizontal scrollbars for wide ERP tables and Kanban boards */
+.sindean-surface-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(184, 122, 61, 0.35) transparent;
+}
+
+.sindean-surface-scroll::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.sindean-surface-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sindean-surface-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(184, 122, 61, 0.32);
+  border-radius: 9999px;
+}
+
+/* Custom architectural range slider for Tiered Pricing Studio */
+input[type="range"].sindean-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #E6DDD1 0%, #D19A5E 100%);
+  outline: none;
+}
+
+input[type="range"].sindean-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #171412;
+  border: 3px solid #D19A5E;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(23, 20, 18, 0.25);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+input[type="range"].sindean-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  background: #99612B;
+}
+
+input[type="range"].sindean-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #171412;
+  border: 3px solid #D19A5E;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(23, 20, 18, 0.25);
+}
+
+.architectural-grid {
+  background-image: linear-gradient(
+      to right,
+      rgba(184, 122, 61, 0.08) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(184, 122, 61, 0.08) 1px,
+      transparent 1px
+    );
+  background-size: 48px 48px;
+}
+
+/* Screen-only monochrome preview simulation */
+.sindean-bw-sim {
+  filter: grayscale(100%) contrast(1.12);
+}
+
+/* Reduced-motion-safe brief rejection shake for Screen 11 Station Terminal */
+@keyframes sindean-reject-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-8px); }
+  40% { transform: translateX(8px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sindean-reject-shake {
+    animation: sindean-reject-shake 0.36s ease-in-out;
+  }
+
+  .sindean-stage-pulse {
+    animation: sindean-stage-pulse 2.6s ease-in-out infinite;
+  }
+
+  .sindean-fade-in {
+    animation: sindean-fade-in 0.35s ease-out both;
+  }
+}
+
+/* Reduced-motion-safe gentle pulse for Screen 21 Public Order Tracking current stage */
+@keyframes sindean-stage-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(184, 122, 61, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(184, 122, 61, 0);
+  }
+}
+
+@keyframes sindean-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Unified Dark-Mode Surface Harmonization for Studio & Shop-Floor Sub-Panels
+   (preserves door finish swatches, inline SVG diagrams, and high-contrast status pills) */
+.dark .sindean-cpq-workspace :is(.bg-white, .bg-\[\#FAF8F4\], .bg-\[\#FAF8F5\], .bg-\[\#FBF7F0\], .bg-\[\#F7F3EC\], .bg-\[\#F3EFE8\]) {
+  background-color: #1B1815;
+  color: #F5F1EB;
+}
+
+.dark .sindean-cpq-workspace :is(.bg-\[\#FAF8F4\], .bg-\[\#FAF8F5\], .bg-\[\#FBF7F0\], .bg-\[\#F7F3EC\], .bg-\[\#F3EFE8\]) {
+  background-color: #221E1B;
+}
+
+.dark .sindean-cpq-workspace :is(.border-\[\#E5DDD0\], .border-\[\#EFE9DF\], .border-\[\#E2D9CC\], .border-\[\#E3D9CB\], .border-\[\#D8CEC0\], .border-\[\#DFD5C6\]) {
+  border-color: #322B25;
+}
+
+.dark .sindean-cpq-workspace :is(.text-\[\#161311\], .text-\[\#171412\], .text-\[\#3B332C\], .text-\[\#4A4138\]) {
+  color: #FAF8F5;
+}
+
+.dark .sindean-cpq-workspace :is(.text-\[\#574D43\], .text-\[\#5C534B\], .text-\[\#6E6256\], .text-\[\#7A6E62\]) {
+  color: #B8ACA0;
+}
+
+.dark .sindean-cpq-workspace :is(.bg-emerald-50, .bg-emerald-50\/40, .bg-emerald-50\/60, .bg-emerald-50\/70, .bg-emerald-50\/80) {
+  background-color: rgba(14, 107, 78, 0.24);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #D1FAE5;
+}
+
+.dark .sindean-cpq-workspace :is(.text-emerald-950, .text-emerald-900, .text-emerald-800) {
+  color: #A7F3D0;
+}
+
+.dark .sindean-cpq-workspace :is(input, select, textarea) {
+  background-color: #151210;
+  color: #FAF8F5;
+  border-color: #3A322C;
+}
+
+.dark .sindean-station-surface :is(.bg-white, .bg-\[\#FAF8F5\], .bg-\[\#F7F4EE\], .bg-\[\#F2EDE6\]) {
+  background-color: #221E1B;
+  color: #FAF8F5;
+}
+
+.dark .sindean-station-surface :is(.border-\[\#E3D9CB\], .border-\[\#E6DDD1\], .border-\[\#D8CEC0\]) {
+  border-color: #322B25;
+}
+
+.dark .sindean-station-surface :is(.text-\[\#171412\], .text-\[\#221E1B\]) {
+  color: #FAF8F5;
+}
+
+.dark .sindean-station-surface :is(.text-\[\#5C534B\], .text-stone-600, .text-stone-500) {
+  color: #B8ACA0;
+}
+
+/* Industrial Work Order & Screen 09 Document Print Engineering (zero UI chrome, clean B&W A4 / Thermal mm) */
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .sindean-bw-sim {
+    filter: none !important;
+  }
+
+  .sindean-print-canvas {
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .sindean-zoom-wrapper {
+    transform: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-work-order-sheet,
+  .sindean-print-a4 {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .sindean-a4-label-page {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .sindean-a4-label-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .sindean-thermal-page {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    break-after: page;
+    page-break-after: always;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    overflow: hidden !important;
+  }
+
+  .sindean-thermal-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .sindean-print-table thead {
+    display: table-header-group;
+  }
+
+  .sindean-print-table tr,
+  .sindean-keep-together {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .sindean-section-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}

@@ -1,0 +1,388 @@
+import type { Locale } from "@/domain/wpc/types";
+
+export function formatSar(amount: number, locale: Locale): string {
+  const formatted = new Intl.NumberFormat(locale === "ar" ? "en-US" : "en-US", {
+    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+
+  return locale === "ar" ? `${formatted} ر.س` : `SAR ${formatted}`;
+}
+
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat("en-US").format(value);
+}
+
+export const UI_COPY = {
+  ar: {
+    brandName: "سنديان",
+    brandLatin: "SINDEAN",
+    announcement:
+      "صُنع في المملكة العربية السعودية • مطابقة لمواصفات SASO • توصيل وتركيب لجميع مناطق المملكة",
+    modeB2c: "أفراد ومنازل (B2C)",
+    modeB2b: "أعمال ومقاولون (B2B)",
+    nav: {
+      collections: "المجموعات",
+      pricing: "الأسعار المتدرجة",
+      engineering: "تقنية WPC",
+      segments: "حلول B2B / B2C",
+      factory: "المصنع والجودة",
+    },
+    quoteCart: "قائمة التسعير",
+    requestQuote: "اطلب عرض سعر",
+    hero: {
+      eyebrowB2c: "مصنع سنديان السعودي لأبواب WPC الفاخرة",
+      eyebrowB2b: "التوريد المصنعي المباشر للمقاولين والمطورين والموزعين",
+      headlineB2c: "أبواب WPC بهندسة سعودية... فخامة الخشب، وصلابة تدوم مدى الحياة",
+      headlineB2b:
+        "تسعير مصنعي متدرج للمشاريع والموزعين... حتى خصم 31% وجدولة إنتاج MES",
+      subtitleB2c:
+        "أبواب مقاومة للماء والرطوبة والنمل الأبيض بنسبة 100%، مصممة خصيصاً لمناخ المملكة العربية السعودية بضمان 15 سنة وأسعار شفافة من المصنع مباشرة.",
+      subtitleB2b:
+        "شريكك الصناعي الموثوق لتوريد أبواب WPC بكميات المشاريع والوكالات؛ مواصفات فندقية معتمدة من SASO، فواتير ZATCA، وتخصيص كامل حسب جدول الكميات BOQ.",
+      ctaPrimaryB2c: "احسب سعرك المتدرج الآن",
+      ctaPrimaryB2b: "افتح حاسبة تسعير المشاريع B2B",
+      ctaSecondaryB2c: "استكشف المجموعات",
+      ctaSecondaryB2b: "ارفع طلب عرض سعر BOQ",
+      priceAnchorLabelB2c: "تبدأ أسعار الأفراد من",
+      priceAnchorLabelB2b: "تبدأ أسعار الموزعين والمشاريع (200+ باب) من",
+      perDoor: "/ للباب شاملة الحلق والبراويز",
+      liveFactoryStatus: "خطوط الإنتاج بالرياض تعمل الآن • تسليم قياسي 3–5 أيام",
+    },
+    collections: {
+      eyebrow: "كتالوج مصنع سنديان 2026",
+      title: "مجموعات أبواب WPC المعمارية مع تسعير متدرج شفاف",
+      subtitle:
+        "اختر لون القشرة وشاهد السعر الفوري لكل شريحة كمية — من باب واحد لمنزلك حتى مئات الأبواب لمشاريعك العقارية.",
+      filters: {
+        all: "كل المجموعات",
+        modern: "مودرن",
+        classic: "كلاسيك",
+        frameless: "مخفي Frameless",
+        projects: "مشاريع وفنادق",
+        "wet-areas": "مقاوم للرطوبة القصوى",
+      },
+      tieredPreviewTitle: "شرائح السعر المتدرج (ر.س / للباب)",
+      configureBtn: "احسب في الحاسبة",
+      detailsBtn: "المواصفات",
+      addToQuoteBtn: "أضف للتسعير",
+      startingAt: "سعر الوحدة الحالي",
+      distributorPrice: "سعر الموزعين (+200)",
+    },
+    studio: {
+      eyebrow: "محرك الأسعار المتدرجة المباشر",
+      title: "استوديو التسعير المتدرج الذكي (B2C & B2B)",
+      subtitle:
+        "كلما زادت كمية مشروعك، تنخفض تكلفة الباب تلقائياً وفق 4 شرائح مصنعية شفافة مع حساب ضريبة القيمة المضافة 15% ومدة التصنيع المتوقعة من نظام MES.",
+      stepModel: "1. اختر سلسلة الباب",
+      stepTrack: "2. تصنيف العميل",
+      stepQuantity: "3. الكمية المطلوبة (باب)",
+      stepSpecs: "4. المواصفات الفنية والتنفيذ",
+      tracks: {
+        homeowner: "أفراد ومنازل",
+        contractor: "مقاول / مشروع",
+        developer: "مطور عقاري",
+        distributor: "موزع / وكيل",
+      },
+      includeInstallation: "إضافة خدمة التركيب المعتمد داخل المملكة",
+      includeInstallationHint:
+        "ينخفض سعر التركيب تلقائياً مع ارتفاع شريحة الكمية",
+      summaryTitle: "ملخص التسعير المصنعي الفوري",
+      activeTierBadge: "الشريحة المفعلة",
+      unitPriceLabel: "صافي سعر الباب الواحد",
+      retailAnchorLabel: "سعر التجزئة الأساسي",
+      savingsBadge: "إجمالي التوفير المتدرج",
+      manufacturingSubtotal: "إجمالي التصنيع (أبواب + حلوق)",
+      installationSubtotal: "تكلفة التركيب المعتمد",
+      subtotalBeforeVat: "المجموع قبل الضريبة",
+      vatLabel: "ضريبة القيمة المضافة (15% ZATCA)",
+      grandTotalLabel: "الإجمالي النهائي شامل الضريبة",
+      leadTimeTitle: "جدولة الإنتاج والتسليم (MES)",
+      daysUnit: "أيام عمل",
+      phasedDelivery: "مؤهل للتوريد المرحلي حسب جاهزية الموقع",
+      addToQuoteCart: "إضافة لقائمة التسعير المجمّعة",
+      lockQuoteBtn: "تثبيت عرض السعر وطلب تواصل",
+      apiSyncedLabel: "محسوب ومتحقق عبر محرك تسعير سنديان",
+      maxTierReached:
+        "ممتاز! لقد وصلت إلى أعلى شريحة خصم مصنعي (31%) مع أولوية خطوط الإنتاج.",
+      upsellPrefix: "أضف",
+      upsellMid: "باب فقط لتفعيل",
+      upsellSuffix: "والحصول على خصم إضافي",
+    },
+    engineering: {
+      eyebrow: "هندسة المواد وتصنيع WPC",
+      title: "لماذا تتفوق أبواب WPC سنديان على الخشب الطبيعي و MDF؟",
+      subtitle:
+        "استكشف الطبقات الخمس المهندسة لمقاومة حرارة الرياض ورطوبة جدة والخبر دون انتفاخ أو صيانة دورية.",
+      layersTitle: "التشريح الهندسي لباب سنديان (5 طبقات)",
+      comparisonTitle: "مقارنة تقنية مباشرة: WPC سنديان مقابل الخشب التقليدي",
+      colFeature: "المعيار الهندسي",
+      colSindean: "أبواب WPC سنديان",
+      colWood: "الخشب الطبيعي / MDF",
+    },
+    segments: {
+      eyebrow: "منظومة خدمة متكاملة",
+      title: "تجربة مصممة بدقة لعملاء الأفراد (B2C) وشركاء الأعمال (B2B)",
+      subtitle:
+        "سواء كنت تؤسس فيلتك الخاصة أو تدير مشروعاً بـ 500 وحدة سكنية أو تبني شبكة توزيع إقليمية، توفر سنديان مساراً متخصصاً لكل مرحلة.",
+      b2cBadge: "مسار الأفراد والمنازل B2C",
+      b2cTitle: "راحة البال الكاملة من المعاينة حتى التركيب",
+      b2cPoints: [
+        "تسعير واضح وشفاف شامل الحلق والبراويز بدون تكاليف مخفية",
+        "معاينة ورفع مقاسات دقيقة بالليزر في الرياض وجدة والشرقية",
+        "خيارات ألوان عصرية مقاومة للماء تماماً لدورات المياه والغرف",
+        "تركيب نظيف وسريع بفرق فنية معتمدة وضمان 15 سنة",
+      ],
+      b2cCta: "ابدأ تسعير منزلك الآن",
+      b2bBadge: "مسار الشركات والمقاولين والموزعين B2B",
+      b2bTitle: "قوة المصنع المباشر لمشاريعك وشبكة التوزيع",
+      b2bPoints: [
+        "هيكل أسعار متدرجة يصل إلى 31% مع دمج كميات الموديلات المختلفة في طلب واحد",
+        "تخصيص كامل لسماكات الجدران والمقاسات ومقاومة اللهب B1 والعزل الصوتي 39 dB",
+        "وسم كل باب برقم الشقة والدور (MES QR) لتسريع الاستلام والتركيب بالموقع",
+        "تسهيلات عقود التوريد، فواتير ZATCA، وعينات عرض مخصصة للموزعين والوكلاء",
+      ],
+      b2bCta: "افتح حساب أعمال / اطلب عرض BOQ",
+    },
+    factory: {
+      eyebrow: "صُنع في المملكة العربية السعودية",
+      title: "خطوط بثق و CNC مؤتمتة بضبط جودة رقمي لكل باب",
+      subtitle:
+        "في مصنع سنديان، يمر كل باب عبر فحص ليزري للأبعاد واختبار كثافة ومتانة ويحمل هوية MES رقمية تربطه بسجل الإنتاج والضمان.",
+      projectsTitle: "نماذج من مشاريع تم توريدها في المملكة",
+      doorsSupplied: "باب مورد",
+    },
+    rfq: {
+      eyebrow: "طلب عرض سعر فوري أو تفعيل حساب B2B",
+      title: "احصل على عرض سعر مصنعي رسمي خلال ساعتين عمل",
+      subtitle:
+        "أرسل بيانات مشروعك أو منزلك ليقوم مهندس المبيعات بإعداد عرض سعر معتمد متوافق مع الأسعار المتدرجة وجدول التسليم.",
+      fullName: "الاسم الكامل *",
+      companyName: "اسم الشركة / المؤسسة (اختياري للأفراد)",
+      phone: "رقم الجوال السعودي *",
+      email: "البريد الإلكتروني *",
+      city: "المدينة / المنطقة *",
+      track: "نوع العميل *",
+      quantity: "الكمية التقديرية (عدد الأبواب) *",
+      notes: "ملاحظات المشروع أو المقاسات الخاصة (اختياري)",
+      submitBtn: "إرسال طلب عرض السعر الرسمي",
+      submitting: "جاري تسجيل الطلب وإصدار الرقم المرجعي...",
+      successTitle: "تم استلام طلب عرض السعر بنجاح",
+      referenceLabel: "الرقم المرجعي للطلب",
+      tierDetectedLabel: "الشريحة السعرية المطبقة",
+      newRequestBtn: "إرسال طلب جديد",
+      cartAttachedNote: "مرفق تلقائياً بنود قائمة التسعير الحالية",
+    },
+    cart: {
+      title: "قائمة التسعير المجمّعة",
+      subtitle: "يتم جمع عدد الأبواب عبر كل الموديلات تلقائياً لرفع شريحة الخصم!",
+      emptyTitle: "قائمة التسعير فارغة حالياً",
+      emptyHint:
+        "أضف أبواباً من المجموعات أو من حاسبة الأسعار المتدرجة لحساب الخصم المجمع.",
+      totalDoors: "إجمالي الأبواب",
+      activeTier: "الشريحة المجمّعة المفعلة",
+      remove: "إزالة",
+      proceedRfq: "اعتماد القائمة وإرسال طلب عرض سعر رسمي",
+      clearAll: "تفريغ القائمة",
+    },
+    footer: {
+      tagline:
+        "مصنع سعودي رائد في هندسة وتصنيع أبواب WPC عالية الأداء لقطاعات الأفراد والمشاريع العقارية والموزعين في جميع أنحاء المملكة.",
+      colPlatform: "أقسام المنصة",
+      colBranches: "المصنع والفروع",
+      colCompliance: "الاعتمادات والضمان",
+      branches: [
+        "المصنع الرئيسي: المدينة الصناعية الثانية، الرياض",
+        "صالة عرض جدة: طريق الملك عبدالعزيز",
+        "فرع المنطقة الشرقية: الخبر — طريق الملك فهد",
+      ],
+      rights: "© 2026 مصنع سنديان لأبواب WPC (SINDEAN). جميع الحقوق محفوظة — المملكة العربية السعودية.",
+    },
+  },
+  en: {
+    brandName: "SINDEAN",
+    brandLatin: "سنديان",
+    announcement:
+      "Made in Saudi Arabia • SASO Compliant • Nationwide Delivery & Certified Installation Across KSA",
+    modeB2c: "Homeowners (B2C)",
+    modeB2b: "Business & Projects (B2B)",
+    nav: {
+      collections: "Collections",
+      pricing: "Tiered Pricing",
+      engineering: "WPC Engineering",
+      segments: "B2B / B2C Solutions",
+      factory: "Factory & Quality",
+    },
+    quoteCart: "Quote List",
+    requestQuote: "Get Instant Quote",
+    hero: {
+      eyebrowB2c: "Saudi WPC Door Manufacturer — Factory Direct",
+      eyebrowB2b: "Direct Factory Supply for Contractors, Developers & Distributors",
+      headlineB2c:
+        "Saudi-Engineered WPC Doors... Authentic Timber Luxury Built for Life",
+      headlineB2b:
+        "Tiered Factory Pricing for Projects & Dealers — Up to 31% Off with MES Scheduling",
+      subtitleB2c:
+        "100% waterproof, humidity-proof, and termite-immune doors crafted for the Saudi climate with a 15-year factory warranty and transparent direct pricing.",
+      subtitleB2b:
+        "Your industrial WPC door partner across KSA: SASO-compliant hospitality specs, ZATCA e-invoicing, BOQ customization, and live MES batch allocation.",
+      ctaPrimaryB2c: "Calculate Tiered Price Now",
+      ctaPrimaryB2b: "Launch B2B Tiered Pricing Studio",
+      ctaSecondaryB2c: "Explore Collections",
+      ctaSecondaryB2b: "Submit Project BOQ / RFQ",
+      priceAnchorLabelB2c: "Homeowner retail starts from",
+      priceAnchorLabelB2b: "Distributor & mega-project tier (200+ doors) from",
+      perDoor: "/ door incl. waterproof frame & architraves",
+      liveFactoryStatus: "Riyadh Production Lines Active • Standard Dispatch 3–5 Days",
+    },
+    collections: {
+      eyebrow: "SINDEAN 2026 Architectural Catalog",
+      title: "Signature WPC Door Series with Transparent Tiered Pricing",
+      subtitle:
+        "Preview finishes and see instant factory volume brackets — from a single villa door to multi-hundred unit developments.",
+      filters: {
+        all: "All Series",
+        modern: "Modern",
+        classic: "Neo-Classic",
+        frameless: "Frameless",
+        projects: "Projects & Hotels",
+        "wet-areas": "Wet Areas Pro",
+      },
+      tieredPreviewTitle: "Volume Price Brackets (SAR / Door)",
+      configureBtn: "Price in Calculator",
+      detailsBtn: "Tech Specs",
+      addToQuoteBtn: "Add to Quote",
+      startingAt: "Active Unit Rate",
+      distributorPrice: "Distributor (200+)",
+    },
+    studio: {
+      eyebrow: "Live Factory Tiered Pricing Engine",
+      title: "Interactive Tiered Pricing Studio (B2C & B2B)",
+      subtitle:
+        "Adjust quantity and architectural specs to unlock 4 transparent factory volume brackets with exact 15% KSA VAT and MES production lead-time estimation.",
+      stepModel: "1. Choose Door Series",
+      stepTrack: "2. Customer Profile",
+      stepQuantity: "3. Order Quantity (Doors)",
+      stepSpecs: "4. Core, Dimensions & Frame",
+      tracks: {
+        homeowner: "Homeowner",
+        contractor: "Contractor",
+        developer: "Developer",
+        distributor: "Distributor",
+      },
+      includeInstallation: "Include Certified KSA Site Installation",
+      includeInstallationHint:
+        "Per-door installation fee automatically decreases at higher volume tiers",
+      summaryTitle: "Live Factory Quote Summary",
+      activeTierBadge: "Unlocked Tier",
+      unitPriceLabel: "Net Price per Door",
+      retailAnchorLabel: "Base Retail Unit",
+      savingsBadge: "Total Tiered Savings",
+      manufacturingSubtotal: "Manufacturing Subtotal (Doors + Frames)",
+      installationSubtotal: "Certified Installation",
+      subtotalBeforeVat: "Subtotal (Excl. VAT)",
+      vatLabel: "KSA VAT (15% ZATCA)",
+      grandTotalLabel: "Grand Total (Incl. VAT)",
+      leadTimeTitle: "MES Production & Dispatch Estimate",
+      daysUnit: "business days",
+      phasedDelivery: "Eligible for phased site-readiness delivery",
+      addToQuoteCart: "Add to Combined Quote List",
+      lockQuoteBtn: "Lock Quote & Request Official Proposal",
+      apiSyncedLabel: "Verified via SINDEAN Pricing Engine API",
+      maxTierReached:
+        "Maximum 31% factory distributor tier unlocked with priority extrusion line scheduling.",
+      upsellPrefix: "Add just",
+      upsellMid: "more doors to unlock",
+      upsellSuffix: "for an extra",
+    },
+    engineering: {
+      eyebrow: "WPC Material Engineering",
+      title: "Why SINDEAN WPC Outperforms Traditional Timber & MDF",
+      subtitle:
+        "Inspect our 5-layer composite architecture built to withstand Riyadh desert heat and Jeddah/Khobar coastal humidity without warping.",
+      layersTitle: "5-Layer SINDEAN WPC Door Anatomy",
+      comparisonTitle: "Direct Engineering Comparison: SINDEAN WPC vs Wood/MDF",
+      colFeature: "Engineering Metric",
+      colSindean: "SINDEAN WPC Doors",
+      colWood: "Natural Wood / MDF",
+    },
+    segments: {
+      eyebrow: "Dual-Track Commerce Architecture",
+      title: "Purpose-Built Flows for B2C Homeowners & B2B Trade Partners",
+      subtitle:
+        "Whether outfitting a private villa, delivering a 500-door residential compound, or operating a regional dealership, SINDEAN aligns pricing and logistics to your scale.",
+      b2cBadge: "B2C Homeowners Track",
+      b2cTitle: "End-to-End Peace of Mind from Laser Survey to Install",
+      b2cPoints: [
+        "All-inclusive transparent pricing with waterproof frame & architraves",
+        "Precision laser measurement across Riyadh, Jeddah & Eastern Province",
+        "100% waterproof architectural finishes ideal for bathrooms & suites",
+        "Clean certified installation backed by a 15-year factory warranty",
+      ],
+      b2cCta: "Price Your Home Doors",
+      b2bBadge: "B2B Contractors, Developers & Distributors",
+      b2bTitle: "Direct Manufacturing Power for Projects & Regional Dealers",
+      b2bPoints: [
+        "Up to 31% tiered discounts with automatic cross-model volume aggregation",
+        "Custom wall-thickness frames, B1 flame-retardant & 39 dB acoustic cores",
+        "Room-tagged MES QR batch labeling for rapid on-site distribution",
+        "Trade contracts, ZATCA Phase 2 invoices & showroom display kits for dealers",
+      ],
+      b2bCta: "Request B2B Account / Project BOQ",
+    },
+    factory: {
+      eyebrow: "Made in Saudi Arabia",
+      title: "Automated Extrusion & CNC Production with Digital QC Traceability",
+      subtitle:
+        "Every SINDEAN door undergoes laser dimensional verification and carries a unique MES serial QR linked to its extrusion batch and 15-year warranty.",
+      projectsTitle: "Selected Saudi Project Deliveries",
+      doorsSupplied: "doors supplied",
+    },
+    rfq: {
+      eyebrow: "Instant Commercial Quote & B2B Onboarding",
+      title: "Receive an Official Factory Proposal Within 2 Business Hours",
+      subtitle:
+        "Submit your residential or project requirements and our engineering sales desk will issue a formal tiered-price quotation & production schedule.",
+      fullName: "Full Name *",
+      companyName: "Company / Establishment (Optional for B2C)",
+      phone: "Saudi Mobile Number *",
+      email: "Email Address *",
+      city: "City / Region *",
+      track: "Customer Segment *",
+      quantity: "Estimated Quantity (Doors) *",
+      notes: "Project Notes, BOQ Details or Custom Sizes (Optional)",
+      submitBtn: "Submit Official Quote Request",
+      submitting: "Registering request & generating reference ID...",
+      successTitle: "Quote Request Registered Successfully",
+      referenceLabel: "Reference Number",
+      tierDetectedLabel: "Matched Volume Tier",
+      newRequestBtn: "Submit Another Request",
+      cartAttachedNote: "Current Quote List items attached automatically",
+    },
+    cart: {
+      title: "Combined Quote List",
+      subtitle: "Door counts aggregate across all models to unlock higher factory volume discounts!",
+      emptyTitle: "Your quote list is empty",
+      emptyHint:
+        "Add door configurations from the catalog or tiered pricing studio to calculate combined savings.",
+      totalDoors: "Total Doors",
+      activeTier: "Combined Unlocked Tier",
+      remove: "Remove",
+      proceedRfq: "Confirm List & Request Official Quote",
+      clearAll: "Clear List",
+    },
+    footer: {
+      tagline:
+        "Leading Saudi manufacturer of precision-engineered WPC doors serving homeowners, real estate developers, contractors, and authorized distributors nationwide.",
+      colPlatform: "Platform",
+      colBranches: "Factory & Showrooms",
+      colCompliance: "Certifications & Quality",
+      branches: [
+        "Main Factory: 2nd Industrial City, Riyadh",
+        "Jeddah Showroom: King Abdulaziz Rd",
+        "Eastern Province Branch: Al-Khobar — King Fahd Rd",
+      ],
+      rights: "© 2026 SINDEAN WPC Doors Factory. All rights reserved — Kingdom of Saudi Arabia.",
+    },
+  },
+} as const;

@@ -1,0 +1,37 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+/coverage
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# env files (the template is safe to commit)
+.env*
+!.env.example
+
+# database backups & locally generated credential handoff files
+/backups/
+/.secrets/
+
+# test artifacts
+/test-results/
+/playwright-report/
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
