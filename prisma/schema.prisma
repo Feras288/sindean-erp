@@ -413,10 +413,13 @@ model DoorTemplate {
   description String?
   configJson  Json
   isDefault   Boolean  @default(false)
+  ownerAccountId String? // null = shared factory template (internal-managed); set = private external template
+  ownerUserId    String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([isDefault, createdAt(sort: Desc)])
+  @@index([ownerAccountId])
 }
 
 model ConfiguratorDraft {
@@ -431,11 +434,15 @@ model ConfiguratorDraft {
   paymentInfoJson      Json?
   notes                String?
   status               String   @default("DRAFT") // DRAFT | READY_FOR_REVIEW | SUBMITTED
+  ownerAccountId       String?  // External billing account owner (e.g. BP-DIST-MODERN); null = internal/staff draft
+  ownerUserId          String?  // Creating IAM user (e.g. USR-DIST-001)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
   @@index([updatedAt(sort: Desc)])
   @@index([status])
+  @@index([ownerAccountId])
+  @@index([ownerUserId])
 }
 
 // ============================================================================
@@ -475,11 +482,15 @@ model OrderSubmission {
   acknowledgedWarnJson  Json?
   activityLogJson       Json
   notes                 String?
+  ownerAccountId        String?  // External billing account owner; null = internal/staff submission
+  ownerUserId           String?  // Submitting IAM user
   submittedAt           DateTime @default(now())
   createdAt             DateTime @default(now())
 
   @@index([draftCode])
   @@index([submittedAt(sort: Desc)])
+  @@index([ownerAccountId])
+  @@index([ownerUserId])
 }
 
 // ============================================================================

@@ -9,9 +9,11 @@ import {
   SINDEAN_FACTORY_IDENTITY,
 } from "@/domain/documents/config";
 import {
+  applyLedgerFinancialsToDocumentOrder,
   buildDoorQrPayload,
   buildOrderQrPayload,
   computeAccountStatementFinancials,
+  type DocumentLedgerFinancials,
   computeDocumentMaterialBom,
   evaluateDeliveryPermitEligibility,
   parseImportedOrderJson,
@@ -37,10 +39,52 @@ import type {
 } from "@/domain/order-detail/types";
 import type { RevisionDoorUnit } from "@/domain/revisions/types";
 import { seedOrderDetailData } from "../../../prisma/seed-order-detail";
+import { PAYMENT_METHOD_META } from "@/domain/payments/config";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
+import { loadFinanceLedgerByOrder } from "./finance-ledger-reader";
 import { prisma } from "./prisma";
 
 const qrSvgCache = new Map<string, string>();
+
+/**
+ * P0-3: Single source of truth for money on every document. Loads Screen 15's
+ * `FinancePaymentRecord` ledger (with allocations & documented adjustments) and
+ * returns per-order authoritative figures keyed by orderCode.
+ */
+async function loadDocumentLedgerByOrder(): Promise<Map<string, DocumentLedgerFinancials>> {
+  const ledger = await loadFinanceLedgerByOrder();
+  const byOrder = new Map<string, DocumentLedgerFinancials>();
+  for (const ofin of ledger.values()) {
+    const payments: DocumentPaymentEntry[] = ofin.payments
+      .filter(
+        (p) =>
+          p.verificationStatus === "CONFIRMED" ||
+          p.verificationStatus === "PENDING_CONFIRMATION"
+      )
+      .map((p) => ({
+        paymentRef: p.paymentId,
+        amountHalala: p.amountMinor,
+        methodLabelAr: PAYMENT_METHOD_META[p.method]?.labelAr ?? p.method,
+        recordedAt: p.recordedAt,
+        status: p.verificationStatus === "CONFIRMED" ? "CONFIRMED" : "PENDING_VERIFICATION",
+        confirmedAt: p.confirmedAt,
+        confirmedBy: p.confirmedBy,
+        notesAr:
+          p.verificationStatus === "CONFIRMED"
+            ? (p.notesAr ?? "")
+            : "دفعة بانتظار تأكيد الإدارة المالية — لا تُخصم من الرصيد قبل التأكيد.",
+      }));
+
+    byOrder.set(ofin.order.orderCode, {
+      approvedTotalHalala: ofin.approvedTotalMinor,
+      netConfirmedPaidHalala: ofin.netConfirmedPaidMinor,
+      pendingPaymentsHalala: ofin.pendingPaymentsMinor,
+      unpaidBalanceHalala: ofin.unpaidBalanceMinor,
+      payments,
+    });
+  }
+  return byOrder;
+}
 
 /**
  * Generates a REAL, ISO/IEC 18004 scannable QR Code SVG with Quiet Zone (margin: 2)
@@ -1399,13 +1443,24 @@ export async function getDocumentsWorkspace(params?: {
   const activeRole = normalizeDocumentRole(params?.role);
   const now = new Date();
 
-  const [ord42, ord51, importedRows, printLogsRaw] = await Promise.all([
+  const [ord42Raw, ord51Raw, importedRows, printLogsRaw, ledgerByOrder] = await Promise.all([
     buildOrd42FromLiveDb(now),
     buildOrd51TwentyDoorScenario(now),
     prisma.documentImportedOrder.findMany({ orderBy: { importedAt: "desc" }, take: 10 }),
     prisma.documentPrintLog.findMany({ orderBy: { occurredAt: "desc" }, take: 25 }),
+    loadDocumentLedgerByOrder(),
   ]);
-  const ord60 = buildOrd60EligibleDeliveryScenario(now);
+
+  // P0-3: every live/scenario order that exists in the Screen 15 ledger takes its money
+  // figures from the ledger. Imported JSON files keep their own (flagged) figures.
+  const withLedger = (order: DocumentOrderDto): DocumentOrderDto =>
+    order.sourceKind === "imported_json"
+      ? order
+      : applyLedgerFinancialsToDocumentOrder(order, ledgerByOrder.get(order.orderCode));
+
+  const ord42 = withLedger(ord42Raw);
+  const ord51 = withLedger(ord51Raw);
+  const ord60 = withLedger(buildOrd60EligibleDeliveryScenario(now));
 
   const importedOrders: DocumentOrderDto[] = importedRows.map(
     (row) => row.payloadJson as unknown as DocumentOrderDto
@@ -1416,8 +1471,9 @@ export async function getDocumentsWorkspace(params?: {
   let chosenRaw = allOrders.find((o) => o.orderCode === requestedCode);
 
   if (!chosenRaw && requestedCode) {
-    const dynamicOrder = await resolveDynamicOrderFromDb(requestedCode, now);
-    if (dynamicOrder) {
+    const dynamicOrderRaw = await resolveDynamicOrderFromDb(requestedCode, now);
+    if (dynamicOrderRaw) {
+      const dynamicOrder = withLedger(dynamicOrderRaw);
       allOrders.push(dynamicOrder);
       chosenRaw = dynamicOrder;
     }

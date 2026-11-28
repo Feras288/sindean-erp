@@ -21,7 +21,9 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:test:sync": "node scripts/db-test-sync.mjs",
     "db:backup": "node scripts/db-backup-restore.mjs backup",
-    "db:backup:verify": "node scripts/db-backup-restore.mjs backup --verify-restore"
+    "db:backup:verify": "node scripts/db-backup-restore.mjs backup --verify-restore",
+    "auth:rotate-seeded": "node scripts/rotate-seeded-credentials.mjs",
+    "db:reconcile-finance": "node scripts/reconcile-finance-projections.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans-arabic": "^5.3.0",

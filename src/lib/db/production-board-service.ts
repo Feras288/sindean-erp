@@ -33,6 +33,10 @@ import {
 } from "@/domain/production-board/types";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import {
+  casUpdateBoardDoor,
+  ConcurrentDoorModificationError,
+} from "./board-door-cas";
 
 export class ProductionBoardError extends Error {
   statusCode: number;
@@ -447,10 +451,10 @@ export async function getProductionBoardWorkspace(
   };
 }
 
+/** P0-4: compare-and-swap persist — never overwrites a concurrent station / QC mutation. */
 async function persistDoorUpdate(door: ProductionBoardDoorDto): Promise<void> {
-  await prisma.productionBoardDoor.update({
-    where: { doorCode: door.doorCode },
-    data: {
+  try {
+    door.version = await casUpdateBoardDoor(door.doorCode, door.version, {
       locationKind: door.locationKind,
       locationStation: door.locationStation,
       enteredLocationAt: new Date(door.enteredLocationAt),
@@ -470,9 +474,13 @@ async function persistDoorUpdate(door: ProductionBoardDoorDto): Promise<void> {
         : Prisma.JsonNull,
       eventsJson: door.events as unknown as Prisma.InputJsonValue,
       qualityRecordsJson: door.qualityRecords as unknown as Prisma.InputJsonValue,
-      version: { increment: 1 },
-    },
-  });
+    });
+  } catch (err) {
+    if (err instanceof ConcurrentDoorModificationError) {
+      throw new ProductionBoardError(err.message, 409);
+    }
+    throw err;
+  }
 }
 
 export async function executeProductionBoardAction(

@@ -1267,6 +1267,9 @@ export async function getScopedPortalOrder(params: {
  * opens seamlessly with the user's draft, finish, or correction specs!
  */
 async function syncPortalDraftToCpqDraft(params: {
+  /** P0-1: owning external billing account & IAM user (strict CPQ draft isolation). */
+  ownerAccountId: string;
+  ownerUserId: string;
   draftCode: string;
   roleId: PortalRoleKey;
   accountName: string;
@@ -1305,9 +1308,13 @@ async function syncPortalDraftToCpqDraft(params: {
       linesJson: lines as unknown as Prisma.InputJsonValue,
       notes: params.title,
       status: "DRAFT",
+      ownerAccountId: params.ownerAccountId,
+      ownerUserId: params.ownerUserId,
     },
     create: {
       draftCode: params.draftCode,
+      ownerAccountId: params.ownerAccountId,
+      ownerUserId: params.ownerUserId,
       schemaVersion: CPQ_SCHEMA_VERSION,
       roleContext: cpqRole,
       customerSnapshotJson: {
@@ -1562,6 +1569,8 @@ export async function executePortalAction(
         }
         const cpqCode = draft.cpqDraftCode ?? draft.draftId;
         await syncPortalDraftToCpqDraft({
+          ownerAccountId: userDef.accountId,
+          ownerUserId: userDef.userId,
           draftCode: cpqCode,
           roleId: userDef.roleId,
           accountName: userDef.accountName,
@@ -1594,6 +1603,8 @@ export async function executePortalAction(
           PORTAL_FINISH_VISUAL_PRESETS[payload.finishCode]?.nameAr ??
           payload.finishCode;
         await syncPortalDraftToCpqDraft({
+          ownerAccountId: userDef.accountId,
+          ownerUserId: userDef.userId,
           draftCode: cpqCode,
           roleId: userDef.roleId,
           accountName: userDef.accountName,
@@ -1652,6 +1663,8 @@ export async function executePortalAction(
           where: { draftId: cpqCode },
         });
         await syncPortalDraftToCpqDraft({
+          ownerAccountId: userDef.accountId,
+          ownerUserId: userDef.userId,
           draftCode: cpqCode,
           roleId: userDef.roleId,
           accountName: userDef.accountName,
@@ -1925,6 +1938,8 @@ export async function executePortalAction(
       });
 
       await syncPortalDraftToCpqDraft({
+        ownerAccountId: userDef.accountId,
+        ownerUserId: userDef.userId,
         draftCode: newDraftId,
         roleId: userDef.roleId,
         accountName: userDef.accountName,

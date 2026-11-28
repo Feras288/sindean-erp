@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { CpqDraft } from "@/domain/cpq/types";
 import { resolveApiAuthContext } from "@/lib/auth/api-guard";
+import { resolveCommercialDataScope } from "@/lib/auth/data-scope";
 import {
   getConfiguratorBootstrap,
   upsertConfiguratorDraft,
@@ -22,7 +23,10 @@ export async function GET(request: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const draftCode = request.nextUrl.searchParams.get("draft") ?? undefined;
-    const data = await getConfiguratorBootstrap(draftCode);
+    const data = await getConfiguratorBootstrap(
+      draftCode,
+      resolveCommercialDataScope(auth.actor)
+    );
     return NextResponse.json(
       { activeDraft: data.activeDraft, recentDrafts: data.recentDrafts },
       { status: 200 }
@@ -64,7 +68,11 @@ export async function POST(request: NextRequest) {
     }
 
     const status = body.status === "READY_FOR_REVIEW" ? "READY_FOR_REVIEW" : "DRAFT";
-    const result = await upsertConfiguratorDraft(body.draft, status);
+    const result = await upsertConfiguratorDraft(
+      body.draft,
+      status,
+      resolveCommercialDataScope(auth.actor)
+    );
 
     return NextResponse.json(result, { status: 200 });
   } catch (error) {

@@ -235,6 +235,79 @@ export function computeAccountStatementFinancials(
 }
 
 /**
+ * Authoritative Screen 15 finance-ledger figures for one order (P0-3).
+ * Derived from `FinancePaymentRecord` + allocations + adjustments — never from the
+ * denormalized `OrderDetailRecord.paymentsJson` projection.
+ */
+export interface DocumentLedgerFinancials {
+  approvedTotalHalala: number;
+  netConfirmedPaidHalala: number;
+  pendingPaymentsHalala: number;
+  unpaidBalanceHalala: number;
+  payments: DocumentPaymentEntry[];
+}
+
+/**
+ * Overlays the authoritative finance ledger onto a document order (account statement +
+ * delivery permit payment gate). Pending / unverified payments can never reduce the
+ * unpaid balance, regardless of what any downstream JSON projection claims.
+ */
+export function applyLedgerFinancialsToDocumentOrder(
+  order: DocumentOrderDto,
+  ledger: DocumentLedgerFinancials | null | undefined
+): DocumentOrderDto {
+  if (!ledger) return order;
+
+  const confirmedPayments = ledger.payments.filter((p) => p.status === "CONFIRMED");
+  const pendingPayments = ledger.payments.filter(
+    (p) => p.status === "PENDING_VERIFICATION" || p.status === "RECORDED"
+  );
+
+  const accountStatement: DocumentAccountStatement = {
+    ...order.accountStatement,
+    confirmedPaidHalala: ledger.netConfirmedPaidHalala,
+    pendingPaidHalala: ledger.pendingPaymentsHalala,
+    unpaidBalanceHalala: ledger.unpaidBalanceHalala,
+    confirmedPayments,
+    pendingPayments,
+    isComplete: order.accountStatement.lines.length > 0,
+    missingWarningAr: null,
+  };
+
+  const fullPaymentConfirmed = ledger.unpaidBalanceHalala === 0;
+  const checks = order.deliveryPermit.checks.map((check) =>
+    check.id === "full_payment_confirmed"
+      ? {
+          ...check,
+          passed: fullPaymentConfirmed,
+          detailAr: fullPaymentConfirmed
+            ? "تم السداد الكامل المؤكد (الرصيد غير المسدد 0.00 ر.س)."
+            : `الرصيد غير المسدد المؤكد هو ${formatSarFromHalala(ledger.unpaidBalanceHalala)} (الدفعات المعلقة لا تُحتسب سداداً).`,
+        }
+      : check
+  );
+  const eligible = checks.every((c) => c.passed);
+
+  return {
+    ...order,
+    accountStatement,
+    deliveryPermit: {
+      ...order.deliveryPermit,
+      eligible,
+      statusLabelAr: eligible
+        ? "مستوفي شروط التسليم — مؤهل لإصدار الإذن"
+        : "غير متاح حالياً (شروط غير مستوفاة)",
+      requiredBannerAr: eligible
+        ? "تم استيفاء جميع شروط الجاهزية والجودة والسداد الكامل المؤكد."
+        : DELIVERY_PERMIT_BLOCKED_MESSAGE_AR,
+      unpaidBalanceHalala: ledger.unpaidBalanceHalala,
+      checks,
+      unmetReasonsAr: checks.filter((c) => !c.passed).map((c) => c.detailAr),
+    },
+  };
+}
+
+/**
  * Strict data-driven Delivery Permit Eligibility evaluator (Section 13).
  * Unlocks ONLY when ALL 4 conditions pass:
  * 1. All doors READY

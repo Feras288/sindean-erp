@@ -1,5 +1,5 @@
 import QRCode from "qrcode";
-import type { ApprovalOrderRecord } from "@prisma/client";
+import { Prisma, type ApprovalOrderRecord } from "@prisma/client";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
 import {
@@ -190,7 +190,10 @@ async function loadStocks(): Promise<ApprovalMaterialStockDto[]> {
   }));
 }
 
-async function persistApprovalOrder(ord: ApprovalOrderDto): Promise<void> {
+async function persistApprovalOrder(
+  ord: ApprovalOrderDto,
+  client: Pick<Prisma.TransactionClient, "approvalOrderRecord"> = prisma
+): Promise<void> {
   const strippedDoors = ord.generatedDoors
     ? ord.generatedDoors.map((d) => {
         const copy = { ...d };
@@ -199,7 +202,7 @@ async function persistApprovalOrder(ord: ApprovalOrderDto): Promise<void> {
       })
     : undefined;
 
-  await prisma.approvalOrderRecord.upsert({
+  await client.approvalOrderRecord.upsert({
     where: { orderCode: ord.orderCode },
     update: {
       status: ord.status,
@@ -957,7 +960,7 @@ export async function executeApprovalAction(
         );
       }
 
-      const hasShortage = bom.shortageMaterialsCount > 0;
+      let hasShortage = bom.shortageMaterialsCount > 0;
       if (hasShortage && (!payload.withShortage || !payload.shortageAcknowledged)) {
         throw new ApprovalActionError(
           "يوجد نقص في المخزون — يتطلب الاعتماد تفعيل خيار «اعتماد مع تسجيل النقص» والإقرار الصريح بالاطلاع على العجز.",
@@ -971,251 +974,309 @@ export async function executeApprovalAction(
         );
       }
 
-      // 1. Atomic Unique Door Serial Generation (strictly non-repeating, avoiding DR-000481..000492!)
       const totalDoorCount = order.lines.reduce((s, l) => s + l.quantity, 0);
-      const startSerial = (stateRow?.lastIssuedDoorSerial ?? 800) + 1;
-      const endSerial = startSerial + totalDoorCount - 1;
 
-      await prisma.approvalSystemState.upsert({
-        where: { id: "singleton" },
-        update: { lastIssuedDoorSerial: endSerial },
-        create: {
-          id: "singleton",
-          lastIssuedDoorSerial: endSerial,
-          requireDepositPolicy: stateRow?.requireDepositPolicy ?? false,
-        },
-      });
-
-      const generatedDoors: ApprovedDoorUnit[] = [];
-      let cursor = startSerial;
-      for (const line of order.lines) {
-        const colorNameAr =
-          CPQ_COLORS[line.configuration.color]?.nameAr ?? line.configuration.color;
-        for (let i = 0; i < line.quantity; i += 1) {
-          generatedDoors.push({
-            doorId: `DR-${String(cursor).padStart(6, "0")}`,
-            orderCode: order.orderCode,
-            lineId: line.lineId,
-            modelCode: line.configuration.model,
-            colorCode: line.configuration.color,
-            colorNameAr,
-            widthMm: line.configuration.openingWidthMm,
-            heightMm: line.configuration.openingHeightMm,
-            wallThicknessMm: line.configuration.wallThicknessMm,
-            approvedConfiguration: { ...line.configuration },
+      // P0-5: the whole approval (status claim + door serial reservation + material
+      // allocation + approved record) commits atomically or not at all.
+      const approvalTx = await prisma.$transaction(
+        async (tx) => {
+          // 0. Atomic status claim: exactly ONE concurrent approval can win; the loser blocks on the
+          //    row lock, re-evaluates the predicate after commit and gets 409 (no duplicate doors).
+          const claim = await tx.approvalOrderRecord.updateMany({
+            where: { orderCode: order.orderCode, status: "AWAITING_APPROVAL" },
+            data: { status: "APPROVED" },
           });
-          cursor += 1;
-        }
-      }
+          if (claim.count === 0) {
+            throw new ApprovalActionError(
+              `الطلب ${order.orderCode} تم اعتماده أو تغيّرت حالته للتو من مستخدم آخر — لا يمكن تكرار الاعتماد أو إنشاء أرقام أبواب إضافية.`,
+              409
+            );
+          }
 
-      // 2. Material Allocation ONLY (allocates min(required, available); NEVER mutates physicalStock, NEVER negative!)
-      const allocations: MaterialAllocationRecord[] = [];
-      const shortageRecords: ApprovalShortageRecord[] = [];
-      const issueItems: MaterialIssueOrderDto["items"] = [];
-
-      for (const req of bom.requirements) {
-        const allocatedQty = Math.min(req.totalRequired, req.availableForAllocation);
-        const shortQty = Math.max(
-          0,
-          Number((req.totalRequired - allocatedQty).toFixed(2))
-        );
-
-        if (allocatedQty > 0) {
-          // Increment reservedOtherOrders ONLY — physicalStock stays 100% untouched!
-          await prisma.approvalMaterialStock.update({
-            where: { materialCode: req.materialCode },
-            data: {
-              reservedOtherOrders: Number(
-                (req.reservedOtherOrders + allocatedQty).toFixed(2)
-              ),
+          // 1. Atomic Unique Door Serial Generation (row-locked increment — strictly non-repeating,
+          //    avoiding DR-000481..000492 via the 800 floor)
+          await tx.approvalSystemState.upsert({
+            where: { id: "singleton" },
+            update: {},
+            create: {
+              id: "singleton",
+              lastIssuedDoorSerial: 800,
+              requireDepositPolicy: stateRow?.requireDepositPolicy ?? false,
             },
           });
-        }
-
-        allocations.push({
-          orderCode: order.orderCode,
-          materialCode: req.materialCode,
-          nameAr: req.nameAr,
-          unitAr: req.unitAr,
-          allocatedQuantity: allocatedQty,
-          shortageQuantity: shortQty,
-          status:
-            shortQty === 0
-              ? "ALLOCATED_FULL"
-              : allocatedQty > 0
-                ? "ALLOCATED_PARTIAL"
-                : "UNAVAILABLE",
-          allocatedAt: nowIso,
-        });
-
-        if (shortQty > 0) {
-          shortageRecords.push({
-            materialCode: req.materialCode,
-            nameAr: req.nameAr,
-            unitAr: req.unitAr,
-            requiredQty: req.totalRequired,
-            availableQty: req.availableForAllocation,
-            shortageQty: shortQty,
-            recordedAt: nowIso,
-            handlingNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
+          const reservedState = await tx.approvalSystemState.update({
+            where: { id: "singleton" },
+            data: { lastIssuedDoorSerial: { increment: totalDoorCount } },
           });
-        }
+          const endSerial = reservedState.lastIssuedDoorSerial;
+          const startSerial = endSerial - totalDoorCount + 1;
 
-        issueItems.push({
-          materialCode: req.materialCode,
-          nameAr: req.nameAr,
-          unitAr: req.unitAr,
-          baseQuantity: req.baseQuantity,
-          wasteQuantity: req.wasteQuantity,
-          totalRequired: req.totalRequired,
-          allocatedQuantity: allocatedQty,
-          shortageQuantity: shortQty,
-        });
-      }
+          // Lock material stock rows (deterministic order) and re-read live availability so two
+          // concurrent approvals can never both allocate the same available quantity.
+          const materialCodes = [...new Set(bom.requirements.map((r) => r.materialCode))].sort();
+          const lockedStockRows =
+            materialCodes.length > 0
+              ? await tx.$queryRaw<
+                  Array<{ materialCode: string; physicalStock: number; reservedOtherOrders: number }>
+                >`SELECT "materialCode", "physicalStock", "reservedOtherOrders"
+                    FROM "ApprovalMaterialStock"
+                   WHERE "materialCode" IN (${Prisma.join(materialCodes)})
+                   ORDER BY "materialCode"
+                   FOR UPDATE`
+              : [];
+          const liveStockByCode = new Map(lockedStockRows.map((r) => [r.materialCode, r]));
 
-      // 3. Immutable Approved Specification Snapshot (SPEC-V1 + Frozen Published Catalog Version!)
-      const specVersionId = `SPEC-${order.orderCode.replace(/^ORD-\d{4}-0*/, "ORD")}-V1`;
-      const frozenCatalogVersion = publishedCatalog?.catalogVersion ?? "CAT-V2";
-      const primaryModelCode = order.lines[0]?.configuration.model ?? "FLAT";
-      const frozenRoutingVersion =
-        publishedCatalog?.internalBom?.routingDefinitions.find(
-          (r) => r.modelCode === primaryModelCode
-        )?.routingVersion ?? "RT-V1";
+          const generatedDoors: ApprovedDoorUnit[] = [];
+          let cursor = startSerial;
+          for (const line of order.lines) {
+            const colorNameAr =
+              CPQ_COLORS[line.configuration.color]?.nameAr ?? line.configuration.color;
+            for (let i = 0; i < line.quantity; i += 1) {
+              generatedDoors.push({
+                doorId: `DR-${String(cursor).padStart(6, "0")}`,
+                orderCode: order.orderCode,
+                lineId: line.lineId,
+                modelCode: line.configuration.model,
+                colorCode: line.configuration.color,
+                colorNameAr,
+                widthMm: line.configuration.openingWidthMm,
+                heightMm: line.configuration.openingHeightMm,
+                wallThicknessMm: line.configuration.wallThicknessMm,
+                approvedConfiguration: { ...line.configuration },
+              });
+              cursor += 1;
+            }
+          }
 
-      const snapshot: ApprovalSpecSnapshot = {
-        versionId: specVersionId,
-        catalogVersion: frozenCatalogVersion,
-        routingVersion: frozenRoutingVersion,
-        bomCatalogVersion: frozenCatalogVersion,
-        orderCode: order.orderCode,
-        approvedAt: nowIso,
-        approvedBy: roleMeta.actorName,
-        customer: { ...order.customer },
-        lines: order.lines.map((l) => ({
-          ...l,
-          configuration: { ...l.configuration },
-        })),
-        totalHalala: order.paymentSummary.totalHalala,
-        conditionsNoteAr: hasShortage
-          ? `اعتماد وفق إصدار الكتالوج (${frozenCatalogVersion}) مع تسجيل نقص مخزون (${shortageRecords.map((s) => `${s.nameAr}: عجز ${s.shortageQty} ${s.unitAr}`).join("؛ ")}). اللقطة مجمّدة وغير قابلة للتعديل المباشر.`
-          : `لقطة مواصفات معتمدة ومجمّدة وفق إصدار الكتالوج (${frozenCatalogVersion}) ومسار (${frozenRoutingVersion}) — أي تعديل لاحق يتطلب مسار مراجعة رسمياً.`,
-      };
+          // 2. Material Allocation ONLY (allocates min(required, available); NEVER mutates physicalStock, NEVER negative!)
+          const allocations: MaterialAllocationRecord[] = [];
+          const shortageRecords: ApprovalShortageRecord[] = [];
+          const issueItems: MaterialIssueOrderDto["items"] = [];
 
-      // 4. Draft Material Issue Order (DOES NOT deduct physical inventory!)
-      const issueOrder: MaterialIssueOrderDto = {
-        issueOrderId: `MI-${order.orderCode.replace(/^ORD-/, "")}`,
-        orderCode: order.orderCode,
-        createdAt: nowIso,
-        status: hasShortage ? "NEEDS_MATERIAL_COMPLETION" : "AWAITING_EXECUTION",
-        statusLabelAr: hasShortage
-          ? "يحتاج استكمال مواد (لم يُصرف من المخزون بعد)"
-          : "بانتظار التنفيذ (لم يُصرف من المخزون بعد)",
-        items: issueItems,
-        notesAr: hasShortage
-          ? `يعكس الكميات المخصصة من المتاح فقط مع توثيق العجز دون خصم مخزون فعلي. ${payload.shortageHandlingNoteAr?.trim() ?? ""}`.trim()
-          : "أمر صرف مواد تجريبي مرتبط بالطلب المعتمد — لا يعد خصماً مخزنياً فعلياً حتى التنفيذ المخزني المستقل.",
-      };
+          for (const req of bom.requirements) {
+            const liveStock = liveStockByCode.get(req.materialCode);
+            const liveAvailable = liveStock
+              ? Math.max(
+                  0,
+                  Number((liveStock.physicalStock - liveStock.reservedOtherOrders).toFixed(2))
+                )
+              : req.availableForAllocation;
+            const allocatedQty = Math.min(req.totalRequired, liveAvailable);
+            const shortQty = Math.max(
+              0,
+              Number((req.totalRequired - allocatedQty).toFixed(2))
+            );
 
-      // 5. Assemble Final Approved Order (status === APPROVED, NEVER auto IN_PRODUCTION!)
-      const firstDoorId = generatedDoors[0]?.doorId ?? "";
-      const lastDoorId = generatedDoors[generatedDoors.length - 1]?.doorId ?? "";
+            if (allocatedQty > 0) {
+              // Atomic increment of reservedOtherOrders ONLY — physicalStock stays 100% untouched!
+              await tx.approvalMaterialStock.update({
+                where: { materialCode: req.materialCode },
+                data: {
+                  reservedOtherOrders: { increment: allocatedQty },
+                },
+              });
+            }
 
-      const newEvents: ApprovalAuditEvent[] = [
-        {
-          eventId: makeEvtId("MI"),
-          action: "ISSUE_ORDER_CREATED",
-          orderCode: order.orderCode,
-          actorName: roleMeta.actorName,
-          actorRoleAr: roleMeta.titleAr,
-          occurredAt: nowIso,
-          titleAr: `إنشاء أمر صرف المواد ${issueOrder.issueOrderId}`,
-          descriptionAr: `الحالة الابتدائية: ${issueOrder.statusLabelAr}.`,
-          beforeStatus: null,
-          afterStatus: issueOrder.status,
-          reasonOrNoteAr: null,
+            allocations.push({
+              orderCode: order.orderCode,
+              materialCode: req.materialCode,
+              nameAr: req.nameAr,
+              unitAr: req.unitAr,
+              allocatedQuantity: allocatedQty,
+              shortageQuantity: shortQty,
+              status:
+                shortQty === 0
+                  ? "ALLOCATED_FULL"
+                  : allocatedQty > 0
+                    ? "ALLOCATED_PARTIAL"
+                    : "UNAVAILABLE",
+              allocatedAt: nowIso,
+            });
+
+            if (shortQty > 0) {
+              shortageRecords.push({
+                materialCode: req.materialCode,
+                nameAr: req.nameAr,
+                unitAr: req.unitAr,
+                requiredQty: req.totalRequired,
+                availableQty: liveAvailable,
+                shortageQty: shortQty,
+                recordedAt: nowIso,
+                handlingNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
+              });
+            }
+
+            issueItems.push({
+              materialCode: req.materialCode,
+              nameAr: req.nameAr,
+              unitAr: req.unitAr,
+              baseQuantity: req.baseQuantity,
+              wasteQuantity: req.wasteQuantity,
+              totalRequired: req.totalRequired,
+              allocatedQuantity: allocatedQty,
+              shortageQuantity: shortQty,
+            });
+          }
+
+          // Availability is re-validated under lock: a shortage created by a concurrent approval
+          // must be explicitly acknowledged, never silently accepted.
+          hasShortage = shortageRecords.length > 0;
+          if (hasShortage && (!payload.withShortage || !payload.shortageAcknowledged)) {
+            throw new ApprovalActionError(
+              "تغيّر المتاح من المخزون أثناء الاعتماد (حجز متزامن لطلب آخر) — يوجد الآن نقص يتطلب تفعيل «اعتماد مع تسجيل النقص» والإقرار به. حدّث الشاشة وأعد المحاولة.",
+              409
+            );
+          }
+
+          // 3. Immutable Approved Specification Snapshot (SPEC-V1 + Frozen Published Catalog Version!)
+          const specVersionId = `SPEC-${order.orderCode.replace(/^ORD-\d{4}-0*/, "ORD")}-V1`;
+          const frozenCatalogVersion = publishedCatalog?.catalogVersion ?? "CAT-V2";
+          const primaryModelCode = order.lines[0]?.configuration.model ?? "FLAT";
+          const frozenRoutingVersion =
+            publishedCatalog?.internalBom?.routingDefinitions.find(
+              (r) => r.modelCode === primaryModelCode
+            )?.routingVersion ?? "RT-V1";
+
+          const snapshot: ApprovalSpecSnapshot = {
+            versionId: specVersionId,
+            catalogVersion: frozenCatalogVersion,
+            routingVersion: frozenRoutingVersion,
+            bomCatalogVersion: frozenCatalogVersion,
+            orderCode: order.orderCode,
+            approvedAt: nowIso,
+            approvedBy: roleMeta.actorName,
+            customer: { ...order.customer },
+            lines: order.lines.map((l) => ({
+              ...l,
+              configuration: { ...l.configuration },
+            })),
+            totalHalala: order.paymentSummary.totalHalala,
+            conditionsNoteAr: hasShortage
+              ? `اعتماد وفق إصدار الكتالوج (${frozenCatalogVersion}) مع تسجيل نقص مخزون (${shortageRecords.map((s) => `${s.nameAr}: عجز ${s.shortageQty} ${s.unitAr}`).join("؛ ")}). اللقطة مجمّدة وغير قابلة للتعديل المباشر.`
+              : `لقطة مواصفات معتمدة ومجمّدة وفق إصدار الكتالوج (${frozenCatalogVersion}) ومسار (${frozenRoutingVersion}) — أي تعديل لاحق يتطلب مسار مراجعة رسمياً.`,
+          };
+
+          // 4. Draft Material Issue Order (DOES NOT deduct physical inventory!)
+          const issueOrder: MaterialIssueOrderDto = {
+            issueOrderId: `MI-${order.orderCode.replace(/^ORD-/, "")}`,
+            orderCode: order.orderCode,
+            createdAt: nowIso,
+            status: hasShortage ? "NEEDS_MATERIAL_COMPLETION" : "AWAITING_EXECUTION",
+            statusLabelAr: hasShortage
+              ? "يحتاج استكمال مواد (لم يُصرف من المخزون بعد)"
+              : "بانتظار التنفيذ (لم يُصرف من المخزون بعد)",
+            items: issueItems,
+            notesAr: hasShortage
+              ? `يعكس الكميات المخصصة من المتاح فقط مع توثيق العجز دون خصم مخزون فعلي. ${payload.shortageHandlingNoteAr?.trim() ?? ""}`.trim()
+              : "أمر صرف مواد تجريبي مرتبط بالطلب المعتمد — لا يعد خصماً مخزنياً فعلياً حتى التنفيذ المخزني المستقل.",
+          };
+
+          // 5. Assemble Final Approved Order (status === APPROVED, NEVER auto IN_PRODUCTION!)
+          const firstDoorId = generatedDoors[0]?.doorId ?? "";
+          const lastDoorId = generatedDoors[generatedDoors.length - 1]?.doorId ?? "";
+
+          const newEvents: ApprovalAuditEvent[] = [
+            {
+              eventId: makeEvtId("MI"),
+              action: "ISSUE_ORDER_CREATED",
+              orderCode: order.orderCode,
+              actorName: roleMeta.actorName,
+              actorRoleAr: roleMeta.titleAr,
+              occurredAt: nowIso,
+              titleAr: `إنشاء أمر صرف المواد ${issueOrder.issueOrderId}`,
+              descriptionAr: `الحالة الابتدائية: ${issueOrder.statusLabelAr}.`,
+              beforeStatus: null,
+              afterStatus: issueOrder.status,
+              reasonOrNoteAr: null,
+            },
+            {
+              eventId: makeEvtId("ALLOC"),
+              action: "MATERIAL_ALLOCATED",
+              orderCode: order.orderCode,
+              actorName: roleMeta.actorName,
+              actorRoleAr: roleMeta.titleAr,
+              occurredAt: nowIso,
+              titleAr: `تسجيل تخصيص المواد المتاحة للطلب ${order.orderCode}`,
+              descriptionAr:
+                "تم حجز المتاح فقط دون المساس بالرصيد الفعلي للمخزون ودون السماح بأي رصيد سالب.",
+              beforeStatus: null,
+              afterStatus: hasShortage ? "ALLOCATED_PARTIAL" : "ALLOCATED_FULL",
+              reasonOrNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
+            },
+            {
+              eventId: makeEvtId("DOORS"),
+              action: "DOORS_GENERATED",
+              orderCode: order.orderCode,
+              actorName: roleMeta.actorName,
+              actorRoleAr: roleMeta.titleAr,
+              occurredAt: nowIso,
+              titleAr: `توليد ${generatedDoors.length} معرفاً فريداً للأبواب (${firstDoorId} إلى ${lastDoorId})`,
+              descriptionAr: "تم تجهيز بيانات ملصقات QR الفردية لكل باب دون تكرار.",
+              beforeStatus: null,
+              afterStatus: `${generatedDoors.length} وحدة`,
+              reasonOrNoteAr: null,
+            },
+            {
+              eventId: makeEvtId("SPEC"),
+              action: "SPEC_FROZEN",
+              orderCode: order.orderCode,
+              actorName: roleMeta.actorName,
+              actorRoleAr: roleMeta.titleAr,
+              occurredAt: nowIso,
+              titleAr: `تثبيت لقطة المواصفات المعتمدة ${specVersionId} (${frozenCatalogVersion})`,
+              descriptionAr: `المواصفات مجمّدة وفق إصدار الكتالوج المنشور ${frozenCatalogVersion} ومسار التصنيع ${frozenRoutingVersion} ضد أي تعديل بأثر رجعي.`,
+              beforeStatus: null,
+              afterStatus: specVersionId,
+              reasonOrNoteAr: null,
+            },
+            {
+              eventId: makeEvtId("APR"),
+              action: hasShortage ? "ORDER_APPROVED_WITH_SHORTAGE" : "ORDER_APPROVED",
+              orderCode: order.orderCode,
+              actorName: roleMeta.actorName,
+              actorRoleAr: roleMeta.titleAr,
+              occurredAt: nowIso,
+              titleAr: hasShortage
+                ? `اعتماد الطلب ${order.orderCode} مع تسجيل نقص مخزون`
+                : `اعتماد الطلب ${order.orderCode} بنجاح`,
+              descriptionAr:
+                "تحويل الحالة إلى «معتمد» مع فصل الاعتماد عن بدء الإنتاج الفعلي.",
+              beforeStatus: "AWAITING_APPROVAL",
+              afterStatus: "APPROVED",
+              reasonOrNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
+            },
+          ];
+
+          order = {
+            ...order,
+            status: "APPROVED",
+            approvalRecord: {
+              approvalId: `APR-${order.orderCode.replace(/^ORD-/, "")}`,
+              approverName: roleMeta.actorName,
+              decidedAt: nowIso,
+              decision: hasShortage ? "APPROVED_WITH_SHORTAGE" : "APPROVED",
+              warningsAcknowledged: Boolean(payload.warningsAcknowledged || tech.totalWarnings === 0),
+              shortageAcknowledged: hasShortage,
+              shortageHandlingNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
+              rejectionReasonAr: null,
+              approvedSpecVersionId: specVersionId,
+              productionReleaseHoldReasonAr: payment.productionPaymentHoldNoteAr,
+            },
+            approvedSnapshot: snapshot,
+            generatedDoors,
+            materialAllocations: allocations,
+            materialIssueOrder: issueOrder,
+            shortageRecords,
+            auditEvents: [...newEvents, ...order.auditEvents],
+          };
+
+          await persistApprovalOrder(order, tx);
+          return { generatedDoors, specVersionId, shortageRecords };
         },
-        {
-          eventId: makeEvtId("ALLOC"),
-          action: "MATERIAL_ALLOCATED",
-          orderCode: order.orderCode,
-          actorName: roleMeta.actorName,
-          actorRoleAr: roleMeta.titleAr,
-          occurredAt: nowIso,
-          titleAr: `تسجيل تخصيص المواد المتاحة للطلب ${order.orderCode}`,
-          descriptionAr:
-            "تم حجز المتاح فقط دون المساس بالرصيد الفعلي للمخزون ودون السماح بأي رصيد سالب.",
-          beforeStatus: null,
-          afterStatus: hasShortage ? "ALLOCATED_PARTIAL" : "ALLOCATED_FULL",
-          reasonOrNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
-        },
-        {
-          eventId: makeEvtId("DOORS"),
-          action: "DOORS_GENERATED",
-          orderCode: order.orderCode,
-          actorName: roleMeta.actorName,
-          actorRoleAr: roleMeta.titleAr,
-          occurredAt: nowIso,
-          titleAr: `توليد ${generatedDoors.length} معرفاً فريداً للأبواب (${firstDoorId} إلى ${lastDoorId})`,
-          descriptionAr: "تم تجهيز بيانات ملصقات QR الفردية لكل باب دون تكرار.",
-          beforeStatus: null,
-          afterStatus: `${generatedDoors.length} وحدة`,
-          reasonOrNoteAr: null,
-        },
-        {
-          eventId: makeEvtId("SPEC"),
-          action: "SPEC_FROZEN",
-          orderCode: order.orderCode,
-          actorName: roleMeta.actorName,
-          actorRoleAr: roleMeta.titleAr,
-          occurredAt: nowIso,
-          titleAr: `تثبيت لقطة المواصفات المعتمدة ${specVersionId} (${frozenCatalogVersion})`,
-          descriptionAr: `المواصفات مجمّدة وفق إصدار الكتالوج المنشور ${frozenCatalogVersion} ومسار التصنيع ${frozenRoutingVersion} ضد أي تعديل بأثر رجعي.`,
-          beforeStatus: null,
-          afterStatus: specVersionId,
-          reasonOrNoteAr: null,
-        },
-        {
-          eventId: makeEvtId("APR"),
-          action: hasShortage ? "ORDER_APPROVED_WITH_SHORTAGE" : "ORDER_APPROVED",
-          orderCode: order.orderCode,
-          actorName: roleMeta.actorName,
-          actorRoleAr: roleMeta.titleAr,
-          occurredAt: nowIso,
-          titleAr: hasShortage
-            ? `اعتماد الطلب ${order.orderCode} مع تسجيل نقص مخزون`
-            : `اعتماد الطلب ${order.orderCode} بنجاح`,
-          descriptionAr:
-            "تحويل الحالة إلى «معتمد» مع فصل الاعتماد عن بدء الإنتاج الفعلي.",
-          beforeStatus: "AWAITING_APPROVAL",
-          afterStatus: "APPROVED",
-          reasonOrNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
-        },
-      ];
+        { timeout: 20_000 }
+      );
+      const { generatedDoors, specVersionId, shortageRecords } = approvalTx;
 
-      order = {
-        ...order,
-        status: "APPROVED",
-        approvalRecord: {
-          approvalId: `APR-${order.orderCode.replace(/^ORD-/, "")}`,
-          approverName: roleMeta.actorName,
-          decidedAt: nowIso,
-          decision: hasShortage ? "APPROVED_WITH_SHORTAGE" : "APPROVED",
-          warningsAcknowledged: Boolean(payload.warningsAcknowledged || tech.totalWarnings === 0),
-          shortageAcknowledged: hasShortage,
-          shortageHandlingNoteAr: payload.shortageHandlingNoteAr?.trim() || null,
-          rejectionReasonAr: null,
-          approvedSpecVersionId: specVersionId,
-          productionReleaseHoldReasonAr: payment.productionPaymentHoldNoteAr,
-        },
-        approvedSnapshot: snapshot,
-        generatedDoors,
-        materialAllocations: allocations,
-        materialIssueOrder: issueOrder,
-        shortageRecords,
-        auditEvents: [...newEvents, ...order.auditEvents],
-      };
-
-      await persistApprovalOrder(order);
       // Mirror cleanly into Screen 06 (`OrderDetailRecord`) so "عرض تفاصيل الطلب" opens LIVE!
       await syncApprovedOrderToOrder360(order);
       // Propagate to Screen 05 (/orders), Screen 08 (/revisions), and Screen 24 (/work-orders)
@@ -1274,7 +1335,7 @@ export async function executeApprovalAction(
         workspace,
         affectedOrder,
         messageAr: hasShortage
-          ? `تم اعتماد الطلب ${order.orderCode} مع تسجيل نقص المخزون وتوليد ${generatedDoors.length} معرفاً فريداً (${firstDoorId}–${lastDoorId}).`
+          ? `تم اعتماد الطلب ${order.orderCode} مع تسجيل نقص المخزون وتوليد ${generatedDoors.length} معرفاً فريداً (${generatedDoors[0]?.doorId ?? ""}–${generatedDoors[generatedDoors.length - 1]?.doorId ?? ""}).`
           : `تم اعتماد الطلب ${order.orderCode} بنجاح وتثبيت ${specVersionId} وتوليد ${generatedDoors.length} معرفاً فريداً للأبواب.`,
       };
     }

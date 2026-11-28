@@ -19,9 +19,9 @@ describe("SINDEAN Production Auth, RBAC & PostgreSQL Lockout", () => {
     await prisma.loginThrottle.deleteMany({
       where: {
         OR: [
-          { key: { startsWith: testLockoutEmail } },
-          { key: { startsWith: "+966501000004" } },
-          { key: { startsWith: "khalid.otaibi@sindean.sa" } },
+          { key: { contains: testLockoutEmail } },
+          { key: { contains: "+966501000004" } },
+          { key: { contains: "khalid.otaibi@sindean.sa" } },
         ],
       },
     });
@@ -112,7 +112,7 @@ describe("SINDEAN Production Auth, RBAC & PostgreSQL Lockout", () => {
 
   it("enforces PostgreSQL 5-attempt / 30-second lockout without leaking account existence", async () => {
     await prisma.loginThrottle.deleteMany({
-      where: { key: { startsWith: testLockoutEmail } },
+      where: { key: { contains: testLockoutEmail } },
     });
 
     for (let attempt = 1; attempt <= 4; attempt += 1) {

@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import { getConfiguratorBootstrap } from "@/lib/db/configurator-service";
 import { requirePageAuth } from "@/lib/auth/page-guard";
+import {
+  isExternalActor,
+  resolveCommercialDataScope,
+} from "@/lib/auth/data-scope";
 import type { CpqRoleContext } from "@/domain/cpq/types";
 import { ConfiguratorClient } from "@/components/configurator/ConfiguratorClient";
 
@@ -46,11 +50,13 @@ export default async function ConfiguratorPage({
     defaultRole: "coordinator",
   });
 
-  const bootstrap = await getConfiguratorBootstrap(params.draft);
+  // P0-1: SSR/RSC props are scoped to the caller's commercial account BEFORE serialization.
+  const bootstrap = await getConfiguratorBootstrap(
+    params.draft,
+    resolveCommercialDataScope(auth.actor)
+  );
   const roleContext = mapToCpqRoleContext(auth.effectiveRole);
-  const isExternalStrict =
-    auth.enforced &&
-    (auth.actor.role === "distributor" || auth.actor.role === "customer");
+  const isExternalStrict = isExternalActor(auth.actor);
   const parsedStep =
     params.step === "1"
       ? 1

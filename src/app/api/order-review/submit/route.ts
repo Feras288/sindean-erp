@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveApiAuthContext } from "@/lib/auth/api-guard";
+import { resolveCommercialDataScope } from "@/lib/auth/data-scope";
 import {
   OrderReviewDomainError,
   submitOrderForReview,
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
           ? auth.actor.fullName
           : body.actorName,
       simulateFailure: allowSimulateFailure && Boolean(body.simulateFailure),
+      scope: resolveCommercialDataScope(auth.actor),
     });
 
     return NextResponse.json(result, { status: 201 });

@@ -10,17 +10,24 @@ import {
 } from "@/domain/auth/roles";
 import {
   normalizeLoginIdentifier,
-  runDummyPasswordCheck,
-  verifyPassword,
+  runDummyPasswordCheckAsync,
+  verifyPasswordAsync,
 } from "@/lib/auth/password";
 import {
   attachPlatformSessionCookie,
   signPlatformSession,
 } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
-
-const MAX_CONSECUTIVE_FAILURES = 5;
-const LOCKOUT_DURATION_MS = 30_000; // 30 seconds server-enforced lockout
+import {
+  clearThrottle,
+  getThrottleStatus,
+  loginThrottleKeys,
+  registerThrottleFailure,
+} from "@/lib/security/auth-throttle";
+import {
+  describeClientIpForAudit,
+  resolveTrustedClientIp,
+} from "@/lib/security/client-ip";
 
 const loginPayloadSchema = z.object({
   identifier: z
@@ -31,12 +38,6 @@ const loginPayloadSchema = z.object({
   password: z.string().min(1, "يرجى إدخال كلمة المرور").max(128),
   remember: z.boolean().optional().default(false),
 });
-
-function getClientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() || "local";
-  return request.headers.get("x-real-ip") ?? "local";
-}
 
 function summarizeDevice(userAgent: string | null): string {
   if (!userAgent) return "متصفح ويب — دخول موثّق";
@@ -79,36 +80,30 @@ export async function POST(request: Request) {
       );
     }
 
-    const ipAddress = getClientIp(request);
+    // P0-6: security decisions use ONLY a proxy-verified client IP; spoofed X-Forwarded-For
+    // values are recorded for forensics but can never reset or dilute the per-account throttle.
+    const trustedIp = resolveTrustedClientIp(request);
+    const ipAddress = describeClientIpForAudit(request);
     const userAgent = request.headers.get("user-agent")?.slice(0, 240) ?? null;
-    const throttleKey = `${normalized.normalized}::${ipAddress}`;
+    const throttleKeys = loginThrottleKeys(normalized.normalized, trustedIp);
     const now = new Date();
 
-    // 1. Check server-enforced PostgreSQL lockout before password verification
-    const existingThrottle = await prisma.loginThrottle.findUnique({
-      where: { key: throttleKey },
-    });
-
-    if (
-      existingThrottle?.lockedUntil &&
-      existingThrottle.lockedUntil.getTime() > now.getTime()
-    ) {
-      const retryAfterSeconds = Math.max(
-        1,
-        Math.ceil(
-          (existingThrottle.lockedUntil.getTime() - now.getTime()) / 1000
-        )
-      );
+    // 1. Check server-enforced PostgreSQL lockout (per account + per trusted IP) BEFORE hashing
+    const throttle = await getThrottleStatus(throttleKeys, now);
+    if (throttle.locked && throttle.lockedUntil) {
       return NextResponse.json(
         {
           ok: false,
           error: "ACCOUNT_LOCKED",
           message:
             "تم قفل محاولات الدخول مؤقتاً بسبب تكرار المحاولات غير الصحيحة.",
-          lockedUntil: existingThrottle.lockedUntil.toISOString(),
-          retryAfterSeconds,
+          lockedUntil: throttle.lockedUntil.toISOString(),
+          retryAfterSeconds: throttle.retryAfterSeconds,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: { "Retry-After": String(throttle.retryAfterSeconds) },
+        }
       );
     }
 
@@ -159,73 +154,54 @@ export async function POST(request: Request) {
 
     if (hasAccount && !accountDisabled) {
       if (iamUser?.tempPasswordHash) {
-        if (verifyPassword(parsed.data.password, iamUser.tempPasswordHash)) {
+        if (await verifyPasswordAsync(parsed.data.password, iamUser.tempPasswordHash)) {
           passwordValid = true;
           authenticatedViaIamTemp = true;
         }
       }
       if (!passwordValid && user) {
-        passwordValid = verifyPassword(parsed.data.password, user.passwordHash);
+        passwordValid = await verifyPasswordAsync(parsed.data.password, user.passwordHash);
       }
       if (!passwordValid && !user && !iamUser?.tempPasswordHash) {
-        runDummyPasswordCheck();
+        await runDummyPasswordCheckAsync();
       }
     } else {
       // Constant-time guard to avoid leaking account existence or disabled status
-      runDummyPasswordCheck();
+      await runDummyPasswordCheckAsync();
     }
 
     if (!hasAccount || accountDisabled || !passwordValid) {
-      const prevFailures =
-        existingThrottle?.lockedUntil &&
-        existingThrottle.lockedUntil.getTime() <= now.getTime()
-          ? 0
-          : (existingThrottle?.failedAttempts ?? 0);
-      const nextFailures = prevFailures + 1;
-      const shouldLock = nextFailures >= MAX_CONSECUTIVE_FAILURES;
-      const lockedUntil = shouldLock
-        ? new Date(now.getTime() + LOCKOUT_DURATION_MS)
-        : null;
+      const failure = await registerThrottleFailure(throttleKeys, now);
+      const lockedUntil = failure.lockedUntil;
 
-      await prisma.$transaction([
-        prisma.loginThrottle.upsert({
-          where: { key: throttleKey },
-          create: {
-            key: throttleKey,
-            failedAttempts: nextFailures,
-            lockedUntil,
-          },
-          update: {
-            failedAttempts: nextFailures,
-            lockedUntil,
-          },
-        }),
-        prisma.authAuditLog.create({
-          data: {
-            userId: user?.id ?? null,
-            identifier: normalized.normalized,
-            eventType: shouldLock
-              ? "LOCKOUT_TRIGGERED"
-              : accountDisabled
-                ? "LOGIN_DENIED_DISABLED"
-                : "LOGIN_FAILED",
-            ipAddress,
-            userAgent,
-          },
-        }),
-      ]);
+      await prisma.authAuditLog.create({
+        data: {
+          userId: user?.id ?? null,
+          identifier: normalized.normalized,
+          eventType: lockedUntil
+            ? "LOCKOUT_TRIGGERED"
+            : accountDisabled
+              ? "LOGIN_DENIED_DISABLED"
+              : "LOGIN_FAILED",
+          ipAddress,
+          userAgent,
+        },
+      });
 
-      if (shouldLock && lockedUntil) {
+      if (lockedUntil) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((lockedUntil.getTime() - now.getTime()) / 1000)
+        );
         return NextResponse.json(
           {
             ok: false,
             error: "ACCOUNT_LOCKED",
-            message:
-              "تم تجاوز الحد المسموح (5 محاولات فاشلة). تم قفل تسجيل الدخول مؤقتاً لمدة 30 ثانية.",
+            message: `تم تجاوز الحد المسموح من المحاولات الفاشلة. تم قفل تسجيل الدخول مؤقتاً لمدة ${retryAfterSeconds} ثانية، وتتضاعف المدة مع كل محاولة خاطئة إضافية.`,
             lockedUntil: lockedUntil.toISOString(),
-            retryAfterSeconds: Math.ceil(LOCKOUT_DURATION_MS / 1000),
+            retryAfterSeconds,
           },
-          { status: 429 }
+          { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
         );
       }
 
@@ -234,7 +210,7 @@ export async function POST(request: Request) {
           ok: false,
           error: "INVALID_CREDENTIALS",
           message: "بيانات تسجيل الدخول غير صحيحة. يرجى المحاولة مرة أخرى.",
-          attemptsRemaining: Math.max(0, MAX_CONSECUTIVE_FAILURES - nextFailures),
+          attemptsRemaining: failure.attemptsRemaining,
         },
         { status: 401 }
       );
@@ -258,9 +234,11 @@ export async function POST(request: Request) {
     // Always issue a unique revocable sessionId (backed by IamUserSession and/or AuthAuditLog revocation)
     const liveSessionId = `SES-LIVE-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.loginThrottle.deleteMany({ where: { key: throttleKey } });
+    // Successful authentication resets the per-account counter (the per-IP counter keeps
+    // tracking password-spraying across many accounts and only decays with time).
+    await clearThrottle([throttleKeys[0]!.key]);
 
+    await prisma.$transaction(async (tx) => {
       if (user) {
         await tx.user.update({
           where: { id: user.id },

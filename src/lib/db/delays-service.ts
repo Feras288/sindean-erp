@@ -68,6 +68,10 @@ import type {
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
 import { getProductionBoardWorkspace } from "./production-board-service";
+import {
+  casUpdateBoardDoor,
+  ConcurrentDoorModificationError,
+} from "./board-door-cas";
 
 export class DelaysServiceError extends Error {
   statusCode: number;
@@ -83,6 +87,22 @@ export class DelaysServiceError extends Error {
     this.statusCode = statusCode;
     this.code = code;
     this.meta = meta;
+  }
+}
+
+/** P0-4: door writes from Screen 13 use the shared optimistic version lock. */
+async function casDoorOrConflict(
+  doorCode: string,
+  expectedVersion: number,
+  data: Parameters<typeof casUpdateBoardDoor>[2]
+): Promise<void> {
+  try {
+    await casUpdateBoardDoor(doorCode, expectedVersion, data);
+  } catch (err) {
+    if (err instanceof ConcurrentDoorModificationError) {
+      throw new DelaysServiceError(err.message, 409, err.code);
+    }
+    throw err;
   }
 }
 
@@ -1309,9 +1329,8 @@ export async function executeDelaysAction(
         }.`,
       };
 
-      await prisma.productionBoardDoor.update({
-        where: { doorCode: doorRow.doorCode },
-        data: {
+      // P0-4: compare-and-swap on the door version (never overwrite a concurrent mutation).
+      await casDoorOrConflict(doorRow.doorCode, doorRow.version, {
           locationKind: nextLocKind,
           locationStation: nextStation,
           enteredLocationAt: now,
@@ -1321,7 +1340,6 @@ export async function executeDelaysAction(
           currentOperationJson: Prisma.JsonNull,
           activeStopJson: Prisma.JsonNull,
           eventsJson: [...prevEvents, doneEvt] as unknown as Prisma.InputJsonValue,
-        },
       });
 
       // Record scan event for completion & close overrun incident preserving exact finalOverrunMs in heatmap!
@@ -1436,14 +1454,11 @@ export async function executeDelaysAction(
           notesAr: stopRec.reasonAr,
         };
 
-        await prisma.productionBoardDoor.update({
-          where: { doorCode: doorRow.doorCode },
-          data: {
-            isStopped: true,
-            currentOperationJson: stoppedOp as unknown as Prisma.InputJsonValue,
-            activeStopJson: stopRec as unknown as Prisma.InputJsonValue,
-            eventsJson: [...prevEvents, stopEvt] as unknown as Prisma.InputJsonValue,
-          },
+        await casDoorOrConflict(doorRow.doorCode, doorRow.version, {
+          isStopped: true,
+          currentOperationJson: stoppedOp as unknown as Prisma.InputJsonValue,
+          activeStopJson: stopRec as unknown as Prisma.InputJsonValue,
+          eventsJson: [...prevEvents, stopEvt] as unknown as Prisma.InputJsonValue,
         });
 
         await logAudit({
@@ -1477,15 +1492,12 @@ export async function executeDelaysAction(
           notesAr: "تم استئناف التشغيل الفعلي بعد معالجة سبب التوقف.",
         };
 
-        await prisma.productionBoardDoor.update({
-          where: { doorCode: doorRow.doorCode },
-          data: {
-            isStopped: false,
-            lastProgressAt: now,
-            currentOperationJson: resumedOp as unknown as Prisma.InputJsonValue,
-            activeStopJson: Prisma.JsonNull,
-            eventsJson: [...prevEvents, resumeEvt] as unknown as Prisma.InputJsonValue,
-          },
+        await casDoorOrConflict(doorRow.doorCode, doorRow.version, {
+          isStopped: false,
+          lastProgressAt: now,
+          currentOperationJson: resumedOp as unknown as Prisma.InputJsonValue,
+          activeStopJson: Prisma.JsonNull,
+          eventsJson: [...prevEvents, resumeEvt] as unknown as Prisma.InputJsonValue,
         });
 
         await logAudit({

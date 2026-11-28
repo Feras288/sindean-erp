@@ -32,6 +32,10 @@ import {
 } from "@/domain/order-detail/types";
 import type { ManagedOrderDoorUnit, ManagedOrderStatus } from "@/domain/orders/types";
 import { formatSarFromHalala } from "@/domain/cpq/config";
+import { PAYMENT_METHOD_META } from "@/domain/payments/config";
+import type { ComputedOrderFinancials } from "@/domain/payments/types";
+import { loadFinanceLedgerByOrder } from "./finance-ledger-reader";
+import { executePaymentsAction, PaymentsServiceError } from "./payments-service";
 
 const ACTIVE_SALES_REP_ID = "rep-khaled";
 
@@ -587,6 +591,37 @@ async function ensureSeeded(): Promise<void> {
   }
 }
 
+const LEDGER_METHOD_TO_ORDER360: Record<string, Order360Payment["method"]> = {
+  BANK_TRANSFER: "bank_transfer",
+  CASH_WITH_REP: "cash_with_rep",
+  CASH_AT_FACTORY: "cash_with_rep",
+  POS_MADA: "pos_mada",
+};
+
+const LEDGER_STATUS_TO_ORDER360: Record<string, Order360Payment["status"]> = {
+  CONFIRMED: "CONFIRMED",
+  PENDING_CONFIRMATION: "PENDING_VERIFICATION",
+  REJECTED: "REJECTED",
+  CANCELLED_BEFORE_CONFIRMATION: "CANCELLED",
+};
+
+function mapLedgerPaymentsToOrder360(ledger: ComputedOrderFinancials): Order360Payment[] {
+  return ledger.payments.map((p) => ({
+    paymentRef: p.paymentId,
+    amountHalala: p.amountMinor,
+    method: LEDGER_METHOD_TO_ORDER360[p.method] ?? "bank_transfer",
+    methodLabelAr: PAYMENT_METHOD_META[p.method]?.labelAr ?? p.method,
+    recordedAt: p.recordedAt,
+    recordedBy: p.recordedBy,
+    repName: p.salesRepName,
+    status: LEDGER_STATUS_TO_ORDER360[p.verificationStatus] ?? "PENDING_VERIFICATION",
+    confirmedAt: p.confirmedAt,
+    confirmedBy: p.confirmedBy,
+    receiptFileName: p.receiptMetadata?.fileName ?? null,
+    notesAr: p.notesAr,
+  }));
+}
+
 export async function getOrder360Detail(params: {
   orderCode: string;
   role: OrderDetailRoleKey;
@@ -657,6 +692,13 @@ export async function getOrder360Detail(params: {
   // Generate REAL scannable QR SVG strings for every individual door unit
   const enrichedDoors = await enrichDoorsWithRealQrSvg(dto.orderCode, dto.doorUnits);
   dto = { ...dto, doorUnits: enrichedDoors };
+
+  // P0-3: money comes from the Screen 15 finance ledger, never from the drifting
+  // `paymentsJson` projection (pending payments can never reduce the unpaid balance).
+  const ledger = (await loadFinanceLedgerByOrder()).get(dto.orderCode);
+  if (ledger) {
+    dto = { ...dto, payments: mapLedgerPaymentsToOrder360(ledger) };
+  }
 
   // STRICT SERVER-SIDE ROLE SANITIZATION (strips internalComments & internal ops for distributor/customer)
   const sanitized = sanitizeOrder360ForRole(dto, params.role);
@@ -1027,6 +1069,57 @@ export async function executeOrder360Action(
           403
         );
       }
+      // P0-3: for any order tracked in the Screen 15 finance ledger, confirmation MUST go through
+      // the Finance service (atomic double-confirm guard + audit + portal/dashboard sync). Editing
+      // the `paymentsJson` projection here is what produced the live ledger drift.
+      const ledgerForOrder = (await loadFinanceLedgerByOrder()).get(order.orderCode);
+      if (ledgerForOrder) {
+        const projectionTarget = order.payments.find((p) => p.paymentRef === payload.paymentRef);
+        const ledgerTarget =
+          ledgerForOrder.payments.find((p) => p.paymentId === payload.paymentRef) ??
+          // Legacy projection reference (e.g. PAY-2026-0042-02): resolve to the matching ledger entry
+          (projectionTarget
+            ? (ledgerForOrder.payments.find(
+                (p) =>
+                  p.amountMinor === projectionTarget.amountHalala &&
+                  p.verificationStatus === "PENDING_CONFIRMATION"
+              ) ??
+              // Already confirmed in the ledger → Finance returns 409 (idempotency), never a silent re-confirm
+              ledgerForOrder.payments.find(
+                (p) => p.amountMinor === projectionTarget.amountHalala
+              ))
+            : undefined);
+        if (!ledgerTarget) {
+          throw new Order360ActionError(`الدفعة ${payload.paymentRef} غير موجودة.`, 404);
+        }
+        try {
+          await executePaymentsAction(
+            {
+              action: "CONFIRM_PAYMENT",
+              role: "factory_manager",
+              paymentId: ledgerTarget.paymentId,
+              verificationAcknowledged: true,
+              notesAr: payload.noteAr?.trim() || undefined,
+            },
+            { salesRepId: null, actorName: perms.actorName }
+          );
+        } catch (err) {
+          if (err instanceof PaymentsServiceError) {
+            throw new Order360ActionError(err.message, err.statusCode);
+          }
+          throw err;
+        }
+        const refreshed = await getOrder360Detail({
+          orderCode: order.orderCode,
+          role: payload.role,
+        });
+        const refreshedMetrics = computeOrder360Metrics(refreshed.order!);
+        return {
+          order: refreshed.order!,
+          messageAr: `تم تأكيد استلام الدفعة ${ledgerTarget.paymentId} عبر دفتر المالية وتحديث الرصيد المتبقي إلى ${formatSarFromHalala(refreshedMetrics.outstandingBalanceHalala)}.`,
+        };
+      }
+
       const target = order.payments.find((p) => p.paymentRef === payload.paymentRef);
       if (!target) {
         throw new Order360ActionError(`الدفعة ${payload.paymentRef} غير موجودة.`, 404);

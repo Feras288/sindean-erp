@@ -87,6 +87,19 @@ export function isProductionAuthEnforced(): boolean {
 }
 
 /**
+ * Legacy `/admin/mes` PIN console (P0-6): shared-PIN access outside IAM, so it is
+ * DISABLED by default whenever strict production auth is enforced. It can only be
+ * re-enabled deliberately with `SINDEAN_ENABLE_LEGACY_MES=true`.
+ */
+export function isLegacyMesEnabled(): boolean {
+  if (isFlagEnabled(process.env.SINDEAN_ENABLE_LEGACY_MES)) return true;
+  return !isProductionAuthEnforced();
+}
+
+export const LEGACY_MES_DISABLED_MESSAGE_AR =
+  "وحدة MES القديمة معطّلة في بيئة الإنتاج — استخدم لوحة الإنتاج (/production-board) وشاشة المحطة (/station) عبر حسابات IAM.";
+
+/**
  * Returns `true` when automatic first-request demo seeding must be skipped
  * (clean production database safety guard).
  */
@@ -123,6 +136,9 @@ export function isDemoOnlyActionName(action: unknown): boolean {
 
   if (normalized.startsWith("DEMO_")) return true;
   if (normalized.startsWith("SIMULATE_")) return true;
+  // Shop-floor simulation shortcuts (`SIM_START_OPERATION`, `SIM_QC_PASS`, `SIM_RECORD_SCAN`, ...)
+  // fabricate production history and must never run against a production database.
+  if (normalized.startsWith("SIM_")) return true;
   if (normalized.startsWith("RESET_DEMO")) return true;
   if (normalized.endsWith("_DEMO") && normalized.includes("RESET")) return true;
   if (normalized.includes("RESET") && normalized.includes("DEMO")) return true;

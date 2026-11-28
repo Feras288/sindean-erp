@@ -44,6 +44,11 @@ describe("SINDEAN Production Demo-Tools Guard (SINDEAN_DISABLE_DEMO_TOOLS)", () 
     expect(isDemoOnlyActionName("DEMO_SIMULATE_ORDER_PROGRESS")).toBe(true);
     expect(isDemoOnlyActionName("SIMULATE_STATION_ALERT")).toBe(true);
     expect(isDemoOnlyActionName("DEMO_RESET")).toBe(true);
+    // P0-4: shop-floor simulation shortcuts fabricate history and are demo-only
+    expect(isDemoOnlyActionName("SIM_START_OPERATION")).toBe(true);
+    expect(isDemoOnlyActionName("SIM_QC_PASS")).toBe(true);
+    expect(isDemoOnlyActionName("SIM_RECORD_SCAN")).toBe(true);
+    expect(isDemoOnlyActionName("SIM_COMPLETE_REWORK_TO_REINSPECTION")).toBe(true);
 
     // Legitimate operational mutations MUST NEVER be blocked
     expect(isDemoOnlyActionName("CONFIRM_PAYMENT")).toBe(false);

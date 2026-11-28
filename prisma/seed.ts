@@ -533,8 +533,26 @@ async function main() {
     });
   }
 
-  // 5. Seed the 7 Official SINDEAN RBAC User Accounts (scrypt-hashed Demo@1234 for dev/preview)
-  const defaultSeedPassword = process.env.SINDEAN_DEMO_PASSWORD ?? "Demo@1234";
+  // 5. Seed the 7 Official SINDEAN RBAC User Accounts (scrypt-hashed Demo@1234 for dev/preview ONLY)
+  // P0-2: the published `Demo@1234` credential is refused in any production / enforced-auth
+  // environment — an explicit, strong SINDEAN_DEMO_PASSWORD must be supplied instead.
+  const seedLockedDown =
+    process.env.NODE_ENV === "production" ||
+    ["1", "true", "yes", "on"].includes(
+      (process.env.SINDEAN_ENFORCE_AUTH ?? "").trim().toLowerCase()
+    );
+  const configuredSeedPassword = process.env.SINDEAN_DEMO_PASSWORD?.trim();
+  if (
+    seedLockedDown &&
+    (!configuredSeedPassword ||
+      configuredSeedPassword.length < 12 ||
+      configuredSeedPassword.toLowerCase() === "demo@1234")
+  ) {
+    throw new Error(
+      "SEED_PASSWORD_MISCONFIGURED: In production/enforced-auth environments set a unique SINDEAN_DEMO_PASSWORD (>= 12 chars, not Demo@1234) before seeding accounts."
+    );
+  }
+  const defaultSeedPassword = configuredSeedPassword || "Demo@1234";
   for (const roleDef of SINDEAN_ROLES_LIST) {
     const normalizedPhone = `+966${roleDef.demoPhoneLocal.slice(1)}`;
     const existingUser = await prisma.user.findUnique({

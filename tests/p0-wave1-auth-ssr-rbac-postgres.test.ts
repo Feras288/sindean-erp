@@ -35,6 +35,7 @@ import StationPage from "@/app/station/page";
 import UsersPage from "@/app/users/page";
 import { POST as approvalActionPost } from "@/app/api/approval/actions/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
+import { POST as changePasswordPost } from "@/app/api/auth/change-password/route";
 import { GET as configuratorCustomersGet } from "@/app/api/configurator/customers/route";
 import { GET as dashboardGet } from "@/app/api/dashboard/route";
 import { GET as inventoryGet } from "@/app/api/inventory/route";
@@ -178,7 +179,22 @@ describe("SINDEAN Wave 1 Security Hardening (P0-1 through P0-5 + P1-1)", () => {
       })
     );
     expect(loginRes.status).toBe(200);
-    const setCookie = loginRes.headers.get("set-cookie") ?? "";
+    const tempCookiePair = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    // P0-2 (Wave 3): a one-time temporary credential must be replaced before the account can
+    // reach any business API or SSR workspace — complete the mandatory change like a real user.
+    const changeRes = await changePasswordPost(
+      new Request("http://localhost:3000/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: tempCookiePair },
+        body: JSON.stringify({
+          currentPassword: created.oneTimeTempPassword,
+          newPassword: `Wave1-Secure-${suffix}-Door`,
+        }),
+      })
+    );
+    expect(changeRes.status).toBe(200);
+    const setCookie = changeRes.headers.get("set-cookie") ?? "";
     const cookiePair = setCookie.split(";")[0]!;
     const rawToken = decodeURIComponent(
       cookiePair.slice(`${PLATFORM_SESSION_COOKIE}=`.length)
@@ -209,11 +225,21 @@ describe("SINDEAN Wave 1 Security Hardening (P0-1 through P0-5 + P1-1)", () => {
     }
     if (createdPhones.length > 0) {
       await prisma.loginThrottle.deleteMany({
-        where: { OR: createdPhones.map((p) => ({ key: { startsWith: p } })) },
+        where: { OR: createdPhones.map((p) => ({ key: { contains: p } })) },
       });
       await prisma.authAuditLog.deleteMany({
         where: { identifier: { in: createdPhones } },
       });
+      // Unified login identities materialized by the mandatory password change (Wave 3)
+      const materializedUsers = await prisma.user.findMany({
+        where: { phone: { in: createdPhones } },
+        select: { id: true },
+      });
+      const materializedIds = materializedUsers.map((u) => u.id);
+      if (materializedIds.length > 0) {
+        await prisma.authAuditLog.deleteMany({ where: { userId: { in: materializedIds } } });
+        await prisma.user.deleteMany({ where: { id: { in: materializedIds } } });
+      }
     }
     await prisma.$disconnect();
   });
@@ -243,7 +269,13 @@ describe("SINDEAN Wave 1 Security Hardening (P0-1 through P0-5 + P1-1)", () => {
       /PRODUCTION_SECRET_MISCONFIGURED/
     );
 
+    // P0-6: the legacy shared-PIN MES console is disabled by default in production,
+    // so a weak PIN no longer matters unless the console is deliberately re-enabled.
     envObj.SINDEAN_SESSION_SECRET = STRONG_PROD_SECRET;
+    delete envObj.SINDEAN_ENABLE_LEGACY_MES;
+    expect(() => assertProductionRuntimeConfiguration()).not.toThrow();
+
+    envObj.SINDEAN_ENABLE_LEGACY_MES = "true";
     expect(() => assertProductionRuntimeConfiguration()).toThrow(
       /PRODUCTION_PIN_MISCONFIGURED/
     );
@@ -251,6 +283,7 @@ describe("SINDEAN Wave 1 Security Hardening (P0-1 through P0-5 + P1-1)", () => {
     // Succeeds when strong secret (>=32) & strong non-default PIN (>=6) are set
     envObj.MES_ADMIN_PIN = "94827163";
     expect(() => assertProductionRuntimeConfiguration()).not.toThrow();
+    delete envObj.SINDEAN_ENABLE_LEGACY_MES;
 
     // Explicit SINDEAN_ENFORCE_AUTH=true ALWAYS beats SINDEAN_ALLOW_DEMO_MODE=true
     envObj.SINDEAN_ENFORCE_AUTH = "true";

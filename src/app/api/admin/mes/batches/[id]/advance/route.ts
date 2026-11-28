@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MES_STAGES_ORDER } from "@/domain/mes/stages";
-import { extractSessionFromRequest } from "@/lib/auth/mes-session";
+import { requireLegacyMesSession } from "@/lib/auth/legacy-mes-guard";
 import { advanceMesBatchStage } from "@/lib/db/mes-repository";
 
 const advanceSchema = z.object({
@@ -19,13 +19,10 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const session = extractSessionFromRequest(request);
-  if (!session) {
-    return NextResponse.json(
-      { ok: false, error: "UNAUTHORIZED" },
-      { status: 401 }
-    );
-  }
+  // P0-6: disabled in locked-down production; shared-PIN session required otherwise.
+  const guard = requireLegacyMesSession(request);
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
 
   try {
     const { id } = await context.params;

@@ -7,7 +7,18 @@ import type {
   CpqRoleContext,
 } from "@/domain/cpq/types";
 import { CPQ_VAT_RATE } from "@/domain/cpq/config";
-import { createBlankPaymentInfo } from "@/domain/cpq/demo-scenarios";
+import { createBlankPaymentInfo, createDraftCode } from "@/domain/cpq/demo-scenarios";
+import {
+  ALL_COMMERCIAL_SCOPE,
+  buildOwnerWhere,
+  canAccessOwnedRecord,
+  ownerStampForScope,
+  type CommercialDataScope,
+} from "@/lib/auth/data-scope";
+import {
+  isDemoToolsDisabled,
+  isProductionAuthEnforced,
+} from "@/lib/runtime/demo-guard";
 import {
   convertCpqDraftToReviewDraft,
   evaluateOrderReview,
@@ -174,20 +185,43 @@ function mapSubmissionRowToContract(row: {
   };
 }
 
+function buildBlankScopedReviewDraft(role: CpqRoleContext): OrderReviewDraft {
+  const blank: CpqDraft = {
+    schemaVersion: ORDER_REVIEW_SCHEMA_VERSION,
+    draftId: createDraftCode(),
+    roleContext: role,
+    customer: null,
+    lines: [],
+    attachments: [],
+    paymentInfo: createBlankPaymentInfo(),
+    notes: "",
+    updatedAt: new Date().toISOString(),
+  };
+  return convertCpqDraftToReviewDraft(blank, {
+    isDatabaseDraft: false,
+    isReferenceScenario: false,
+  });
+}
+
 export async function getOrderReviewBootstrap(params: {
   draftCode?: string;
   orderId?: string;
   role: CpqRoleContext;
+  /** P0-1: ownership scope (defaults to internal ALL for staff/dev callers). */
+  scope?: CommercialDataScope;
 }): Promise<OrderReviewBootstrapPayload> {
+  const scope = params.scope ?? ALL_COMMERCIAL_SCOPE;
+  const ownerWhere = buildOwnerWhere(scope);
   const normalizedOrderId = params.orderId?.trim() || null;
-  const [recentDraftRows, recentSubmissionRows, specificDraftRow, existingSubForDraft, specificSubByOrder] =
+  const [recentDraftRows, recentSubmissionRows, rawDraftRow, rawSubForDraft, rawSubByOrder] =
     await Promise.all([
       prisma.configuratorDraft.findMany({
-        where: { status: { not: "SUBMITTED" } },
+        where: { status: { not: "SUBMITTED" }, ...ownerWhere },
         orderBy: { updatedAt: "desc" },
         take: 8,
       }),
       prisma.orderSubmission.findMany({
+        where: ownerWhere,
         orderBy: { submittedAt: "desc" },
         take: 6,
       }),
@@ -198,7 +232,7 @@ export async function getOrderReviewBootstrap(params: {
         : Promise.resolve(null),
       params.draftCode
         ? prisma.orderSubmission.findFirst({
-            where: { draftCode: params.draftCode },
+            where: { draftCode: params.draftCode, ...ownerWhere },
             orderBy: { submittedAt: "desc" },
           })
         : Promise.resolve(null),
@@ -208,6 +242,11 @@ export async function getOrderReviewBootstrap(params: {
           })
         : Promise.resolve(null),
     ]);
+
+  // Foreign records are treated exactly like missing records (no existence oracle).
+  const specificDraftRow = canAccessOwnedRecord(scope, rawDraftRow) ? rawDraftRow : null;
+  const existingSubForDraft = rawSubForDraft;
+  const specificSubByOrder = canAccessOwnedRecord(scope, rawSubByOrder) ? rawSubByOrder : null;
 
   let initialDraft: OrderReviewDraft;
   if (specificDraftRow) {
@@ -241,6 +280,10 @@ export async function getOrderReviewBootstrap(params: {
       isDatabaseDraft: true,
       isReferenceScenario: false,
     });
+  } else if (scope.kind === "ACCOUNT" || isDemoToolsDisabled()) {
+    // External accounts and locked-down production never receive the ORD-2026-0042 reference
+    // demo (it embeds another customer's name, mobile and address).
+    initialDraft = buildBlankScopedReviewDraft(params.role);
   } else {
     // Standalone visit without a specific draft opens the canonical ORD-2026-0042 reference demo
     initialDraft = buildReferenceDemoDraft(params.role);
@@ -299,6 +342,8 @@ export interface SubmitOrderReviewInput {
   idempotencyKey: string;
   actorName?: string;
   simulateFailure?: boolean;
+  /** P0-1: ownership scope of the submitting actor (defaults to internal ALL). */
+  scope?: CommercialDataScope;
 }
 
 export async function submitOrderForReview(
@@ -320,6 +365,42 @@ export async function submitOrderForReview(
       "تعذر إكمال إرسال الطلب بسبب خلل اتصال مؤقت (محاكاة فشل الإرسال). لم تتغير حالة المسودة ولم تُفقد أي بيانات — يمكنك إعادة المحاولة الآن.",
       503
     );
+  }
+
+  const scope = input.scope ?? ALL_COMMERCIAL_SCOPE;
+
+  // P0-1: The canonical ORD-2026-0042 reference demo can only be (re)submitted in demo
+  // environments by internal staff — never by external accounts or in locked-down production.
+  if (
+    input.draft.isReferenceScenario &&
+    (scope.kind === "ACCOUNT" || isDemoToolsDisabled() || isProductionAuthEnforced())
+  ) {
+    throw new OrderReviewDomainError(
+      "لا يمكن إرسال سيناريو الطلب المرجعي التجريبي في هذه البيئة.",
+      403
+    );
+  }
+
+  // P0-1: An external account may only submit its own database draft; staff submitting on
+  // behalf of an external account keep the draft's original owner on the submission.
+  let owner = ownerStampForScope(scope);
+  if (input.draft.isDatabaseDraft) {
+    const sourceDraft = await prisma.configuratorDraft.findUnique({
+      where: { draftCode: input.draft.draftId },
+      select: { ownerAccountId: true, ownerUserId: true },
+    });
+    if (scope.kind === "ACCOUNT" && !canAccessOwnedRecord(scope, sourceDraft)) {
+      throw new OrderReviewDomainError(
+        "المسودة المطلوبة غير موجودة ضمن نطاق حسابك.",
+        404
+      );
+    }
+    if (scope.kind === "ALL" && sourceDraft?.ownerAccountId) {
+      owner = {
+        ownerAccountId: sourceDraft.ownerAccountId,
+        ownerUserId: sourceDraft.ownerUserId,
+      };
+    }
   }
 
   // Strict server-side re-evaluation of ALL 8 readiness gates (never trusts client flags!)
@@ -494,6 +575,8 @@ export async function submitOrderForReview(
         acknowledgedWarnJson: acknowledgedWarnings as unknown as object,
         activityLogJson: activityLog as unknown as object,
         notes: input.draft.notes.trim() || null,
+        ownerAccountId: owner.ownerAccountId,
+        ownerUserId: owner.ownerUserId,
         submittedAt: now,
       },
     });
