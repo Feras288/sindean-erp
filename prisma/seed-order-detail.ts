@@ -1230,8 +1230,10 @@ function buildScenario2AwaitingApprovalOrd46(now: Date): Order360Dto {
     revisions: [],
     payments: [
       {
-        paymentRef: "PAY-2026-0046-01",
-        amountHalala: 600000, // 6,000 SAR cash with rep awaiting factory manager confirmation
+        // Mirrors the Screen 15 ledger row PAY-2026-0110 (single source of truth) so the
+        // projection never drifts: 14,500 SAR cash with rep awaiting factory manager confirmation.
+        paymentRef: "PAY-2026-0110",
+        amountHalala: 1450000,
         method: "cash_with_rep",
         methodLabelAr: "نقد مع المندوب",
         recordedAt: daysAgo(2),
@@ -1241,7 +1243,7 @@ function buildScenario2AwaitingApprovalOrd46(now: Date): Order360Dto {
         confirmedAt: null,
         confirmedBy: null,
         receiptFileName: "cash-receipt-ord46.jpg",
-        notesAr: "دفعة 6,000 ر.س نقداً مع المندوب — بانتظار تأكيد مدير المصنع.",
+        notesAr: "دفعة مقدمة 14,500 ر.س نقداً مع المندوب — بانتظار تأكيد مدير المصنع.",
       },
     ],
     attachments: [
@@ -1267,7 +1269,7 @@ function buildScenario2AwaitingApprovalOrd46(now: Date): Order360Dto {
         referenceCode: "STMT-ORD-2026-0046",
         createdAt: hoursAgo(10),
         statusAr: "قبل الاعتماد النهائي",
-        summaryAr: "إجمالي 17,020.00 ر.س مع دفعة معلقة 6,000.00 ر.س بانتظار التحقق.",
+        summaryAr: "إجمالي 17,020.00 ر.س مع دفعة معلقة 14,500.00 ر.س بانتظار التحقق.",
         linkedRoute: null,
       },
       {
