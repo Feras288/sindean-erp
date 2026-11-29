@@ -642,8 +642,38 @@ function mapEventRowToDto(row: {
   };
 }
 
+export const AUDIT_PAGE_SIZE_DEFAULT = 500;
+export const AUDIT_PAGE_SIZE_MAX = 1000;
+
+export interface AuditWindowOptions {
+  /** Only events with occurredAt >= sinceIso (null = no lower bound). */
+  sinceIso?: string | null;
+  /** Keyset cursor `<occurredAtIso>|<sequenceNo>`: return events strictly older than it. */
+  beforeCursor?: string | null;
+  /** Focus on one order's full trail (deep links from other screens). */
+  relatedOrderId?: string | null;
+  limit?: number;
+}
+
+function parseAuditCursor(
+  cursor: string | null | undefined
+): { occurredAt: Date; sequenceNo: number } | null {
+  if (!cursor) return null;
+  const [iso, seq] = cursor.split("|");
+  const occurredAt = new Date(iso ?? "");
+  const sequenceNo = Number.parseInt(seq ?? "", 10);
+  if (Number.isNaN(occurredAt.getTime()) || !Number.isFinite(sequenceNo)) return null;
+  return { occurredAt, sequenceNo };
+}
+
+/**
+ * P1 scalability: the audit ledger is append-only and unbounded (500k+ events), so the
+ * workspace returns a bounded, keyset-paginated window (`occurredAt desc, sequenceNo desc`,
+ * backed by the composite index) instead of the whole table. Counters use SQL COUNT.
+ */
 export async function getAuditWorkspace(
-  role: AuditRoleKey = "factory_manager"
+  role: AuditRoleKey = "factory_manager",
+  windowOptions: AuditWindowOptions = {}
 ): Promise<AuditWorkspaceResponse> {
   await ensureAuditSeededSafe();
   await reconcileLivePlatformAuditEvents();
@@ -676,17 +706,51 @@ export async function getAuditWorkspace(
     };
   }
 
-  const [rawEvents, rawProfiles] = await Promise.all([
-    prisma.centralAuditEvent.findMany({
-      orderBy: [{ occurredAt: "desc" }, { sequenceNo: "desc" }],
-    }),
-    prisma.centralAuditActorProfile.findMany(),
-  ]);
-
-  const allDtos = sortAuditEventsChronologically(
-    rawEvents.map(mapEventRowToDto),
-    "desc"
+  const pageSize = Math.max(
+    1,
+    Math.min(windowOptions.limit ?? AUDIT_PAGE_SIZE_DEFAULT, AUDIT_PAGE_SIZE_MAX)
   );
+  const sinceDate = windowOptions.sinceIso ? new Date(windowOptions.sinceIso) : null;
+  const validSince = sinceDate && !Number.isNaN(sinceDate.getTime()) ? sinceDate : null;
+  const cursor = parseAuditCursor(windowOptions.beforeCursor);
+  const relatedOrderId = windowOptions.relatedOrderId?.trim() || null;
+
+  const where: Prisma.CentralAuditEventWhereInput = {
+    AND: [
+      validSince ? { occurredAt: { gte: validSince } } : {},
+      cursor
+        ? {
+            OR: [
+              { occurredAt: { lt: cursor.occurredAt } },
+              { occurredAt: cursor.occurredAt, sequenceNo: { lt: cursor.sequenceNo } },
+            ],
+          }
+        : {},
+      relatedOrderId
+        ? { OR: [{ relatedOrderId }, { entityId: relatedOrderId }] }
+        : {},
+    ],
+  };
+
+  const [rawEvents, rawProfiles, totalStored, liveSynced, simulations, imported] =
+    await Promise.all([
+      prisma.centralAuditEvent.findMany({
+        where,
+        orderBy: [{ occurredAt: "desc" }, { sequenceNo: "desc" }],
+        take: pageSize + 1,
+      }),
+      prisma.centralAuditActorProfile.findMany(),
+      prisma.centralAuditEvent.count(),
+      prisma.centralAuditEvent.count({ where: { recordOrigin: "LIVE_SYNC" } }),
+      prisma.centralAuditEvent.count({ where: { isSimulation: true } }),
+      prisma.centralAuditEvent.count({ where: { recordOrigin: "IMPORTED_JSON" } }),
+    ]);
+
+  const hasMore = rawEvents.length > pageSize;
+  const pageRows = hasMore ? rawEvents.slice(0, pageSize) : rawEvents;
+  const oldestRow = pageRows[pageRows.length - 1];
+
+  const allDtos = sortAuditEventsChronologically(pageRows.map(mapEventRowToDto), "desc");
   const projected = applyRoleAuditProjection(allDtos, permissions.key);
 
   const actorProfiles: Record<string, AuditActorProfileDto> = {};
@@ -714,18 +778,26 @@ export async function getAuditWorkspace(
     accessDeniedMessageAr: null,
     immutabilityNoticeAr: AUDIT_IMMUTABILITY_BADGE_AR,
     liveSyncMeta: {
-      totalStoredEvents: allDtos.length,
+      totalStoredEvents: totalStored,
       visibleEventsCount: projected.length,
-      liveSyncedCount: allDtos.filter((e) => e.recordOrigin === "LIVE_SYNC")
-        .length,
-      simulationEventsCount: allDtos.filter((e) => e.isSimulation).length,
-      importedEventsCount: allDtos.filter(
-        (e) => e.recordOrigin === "IMPORTED_JSON"
-      ).length,
+      liveSyncedCount: liveSynced,
+      simulationEventsCount: simulations,
+      importedEventsCount: imported,
       lastSyncedAt: nowIso,
     },
     actorProfiles,
     events: projected,
+    window: {
+      sinceIso: validSince ? validSince.toISOString() : null,
+      relatedOrderId,
+      pageSize,
+      loadedCount: projected.length,
+      hasMore,
+      olderCursor:
+        hasMore && oldestRow
+          ? `${oldestRow.occurredAt.toISOString()}|${oldestRow.sequenceNo}`
+          : null,
+    },
   };
 }
 

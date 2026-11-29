@@ -207,6 +207,21 @@ export interface AuditWorkspaceResponse {
   };
   actorProfiles: Record<string, AuditActorProfileDto>;
   events: AuditEventDto[];
+  /** Server-side loaded window (bounded payload; older events load on demand). */
+  window?: AuditLoadedWindow;
+}
+
+/**
+ * Bounded slice of the append-only ledger currently loaded in the client.
+ * `olderCursor` (`<occurredAtIso>|<sequenceNo>`) fetches the next batch of older events.
+ */
+export interface AuditLoadedWindow {
+  sinceIso: string | null;
+  relatedOrderId: string | null;
+  pageSize: number;
+  loadedCount: number;
+  hasMore: boolean;
+  olderCursor: string | null;
 }
 
 export interface AuditFilterState {

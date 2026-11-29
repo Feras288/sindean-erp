@@ -445,8 +445,19 @@ function safeArray<T>(val: unknown, fallback: T[] = []): T[] {
   return Array.isArray(val) ? (val as T[]) : fallback;
 }
 
+/** Terminal (closed) workflow states whose instances leave the live control tower after retention. */
+export const WORKFLOW_TERMINAL_STATUSES = ["DELIVERED", "REJECTED", "CANCELLED"] as const;
+export const WORKFLOW_TERMINAL_RETENTION_DAYS = 30;
+
+export interface WorkflowWorkspaceOptions {
+  /** Always include this order's instance (deep links), even when closed long ago. */
+  focusOrderCode?: string | null;
+  terminalRetentionDays?: number;
+}
+
 export async function getWorkflowWorkspace(
-  role: WorkflowRoleKey
+  role: WorkflowRoleKey,
+  options: WorkflowWorkspaceOptions = {}
 ): Promise<WorkflowWorkspaceResponse> {
   await ensureWorkflowSeededSafe();
   // P1: retry any due lifecycle/workflow projection jobs before rendering the control tower.
@@ -463,35 +474,55 @@ export async function getWorkflowWorkspace(
   const generatedAt = new Date().toISOString();
   const refMs = Date.parse(generatedAt);
 
-  const [
-    rawDefs,
-    rawInstances,
-    rawStages,
-    rawTasks,
-    rawDeps,
-    rawBlockers,
-    rawEvents,
-    actors,
-  ] = await Promise.all([
+  // P1 scalability: the live control tower holds every OPEN order plus orders closed within
+  // the retention window (and any deep-linked order). Long-closed instances — and their
+  // stages, tasks, dependencies and blockers — no longer grow the payload forever.
+  const retentionDays = Math.max(
+    1,
+    options.terminalRetentionDays ?? WORKFLOW_TERMINAL_RETENTION_DAYS
+  );
+  const retentionCutoff = new Date(refMs - retentionDays * 24 * 60 * 60 * 1000);
+  const focusOrderCode = options.focusOrderCode?.trim() || null;
+  const instanceWhere = {
+    OR: [
+      { overallStatus: { notIn: [...WORKFLOW_TERMINAL_STATUSES] } },
+      { latestEventAt: { gte: retentionCutoff } },
+      ...(focusOrderCode ? [{ commercialOrderId: focusOrderCode }] : []),
+    ],
+  };
+
+  const [rawDefs, rawInstances, actors, archivedClosedCount] = await Promise.all([
     prisma.workflowDefinition.findMany({
       orderBy: { effectiveAt: "desc" },
     }),
     prisma.workflowInstance.findMany({
+      where: instanceWhere,
       orderBy: { latestEventAt: "desc" },
     }),
-    prisma.workflowStageInstance.findMany(),
+    loadWorkflowActorsDirectory(),
+    prisma.workflowInstance.count({ where: { NOT: instanceWhere } }),
+  ]);
+
+  const loadedInstanceIds = rawInstances.map((i) => i.workflowInstanceId);
+  const loadedOrderCodes = rawInstances.map((i) => i.commercialOrderId);
+  const byInstance = { workflowInstanceId: { in: loadedInstanceIds } };
+
+  const [rawStages, rawTasks, rawDeps, rawBlockers, rawEvents] = await Promise.all([
+    prisma.workflowStageInstance.findMany({ where: byInstance }),
     prisma.workflowTask.findMany({
+      where: byInstance,
       orderBy: { createdAt: "desc" },
     }),
-    prisma.workflowDependency.findMany(),
+    prisma.workflowDependency.findMany({ where: byInstance }),
     prisma.workflowBlocker.findMany({
+      where: byInstance,
       orderBy: { createdAt: "desc" },
     }),
     prisma.workflowEvent.findMany({
+      where: { commercialOrderId: { in: loadedOrderCodes } },
       orderBy: [{ occurredAt: "desc" }, { sequenceNo: "desc" }],
       take: 250,
     }),
-    loadWorkflowActorsDirectory(),
   ]);
 
   const definitions: WorkflowDefinitionDto[] =
@@ -855,6 +886,11 @@ export async function getWorkflowWorkspace(
     actors,
     metrics,
     internalNotifications,
+    historyWindow: {
+      terminalRetentionDays: retentionDays,
+      archivedClosedInstances: archivedClosedCount,
+      focusOrderCode,
+    },
   };
 
   return applyRoleWorkflowProjection(fullWorkspace, role);

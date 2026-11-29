@@ -25,7 +25,18 @@ export async function GET(request: Request) {
     });
     if (!auth.ok) return auth.response;
 
-    const workspace = await getAuditWorkspace(auth.effectiveRole);
+    // P1: bounded, keyset-paginated window of the append-only ledger.
+    const sinceParam = searchParams.get("since");
+    const sinceIso =
+      sinceParam && !Number.isNaN(Date.parse(sinceParam)) ? new Date(sinceParam).toISOString() : null;
+    const limitParam = Number.parseInt(searchParams.get("limit") ?? "", 10);
+
+    const workspace = await getAuditWorkspace(auth.effectiveRole, {
+      sinceIso,
+      beforeCursor: searchParams.get("before"),
+      relatedOrderId: searchParams.get("orderId"),
+      limit: Number.isFinite(limitParam) ? limitParam : undefined,
+    });
     return NextResponse.json(workspace, { status: 200 });
   } catch (err) {
     console.error("[GET /api/audit]", err);

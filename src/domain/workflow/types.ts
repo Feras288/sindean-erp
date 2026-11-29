@@ -566,4 +566,10 @@ export interface WorkflowWorkspaceResponse {
     createdAt: string;
     isSimulated: boolean;
   }>;
+  /** P1: closed orders older than the retention window are archived out of the live tower. */
+  historyWindow?: {
+    terminalRetentionDays: number;
+    archivedClosedInstances: number;
+    focusOrderCode: string | null;
+  };
 }
