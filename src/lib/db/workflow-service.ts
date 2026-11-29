@@ -57,6 +57,7 @@ import {
 } from "@/domain/workflow/types";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { drainLifecycleOutbox } from "./lifecycle-outbox";
 import { reconcileLiveOrdersIntoWorkflow } from "./workflow-lifecycle-bridge";
 
 export class WorkflowServiceError extends Error {
@@ -448,6 +449,16 @@ export async function getWorkflowWorkspace(
   role: WorkflowRoleKey
 ): Promise<WorkflowWorkspaceResponse> {
   await ensureWorkflowSeededSafe();
+  // P1: retry any due lifecycle/workflow projection jobs before rendering the control tower.
+  await drainLifecycleOutbox().catch((err: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "lifecycle_outbox_drain_failed",
+        error: err instanceof Error ? err.message.slice(0, 300) : String(err),
+      })
+    );
+  });
   await reconcileLiveOrdersIntoWorkflow();
   const generatedAt = new Date().toISOString();
   const refMs = Date.parse(generatedAt);

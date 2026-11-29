@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 
@@ -17,9 +18,22 @@ import { prisma } from "./prisma";
  */
 
 export type SyncJobKind =
+  // Screen 15 finance projections
   | "FINANCE_ORDER_FINANCIALS"
   | "FINANCE_PORTAL_DECISION"
-  | "FINANCE_PORTAL_REVISION_TOTAL";
+  | "FINANCE_PORTAL_REVISION_TOTAL"
+  // Screen 25 workflow lifecycle bridge
+  | "WF_APPROVAL_TRANSITION"
+  | "WF_WORK_ORDER_EVENT"
+  | "WF_SHOP_FLOOR_DOOR_EVENT"
+  | "WF_INVENTORY_EVENT"
+  | "WF_DELIVERY_EVENT"
+  | "WF_REVISION_EVENT"
+  // Order lifecycle (Screens 04 → 05/06/07/08/24/10/MES)
+  | "LC_SUBMITTED_ORDER"
+  | "LC_APPROVAL_STATUS"
+  | "LC_APPROVED_DOWNSTREAM"
+  | "LC_WORK_ORDER_PRODUCTION";
 
 export type SyncJobHandler = (payload: unknown, jobId: string) => Promise<void>;
 
@@ -31,6 +45,30 @@ const handlers = new Map<SyncJobKind, SyncJobHandler>();
 
 export function registerSyncHandler(kind: SyncJobKind, handler: SyncJobHandler): void {
   handlers.set(kind, handler);
+}
+
+/**
+ * Strict-sync context: true while an outbox job handler is running. Bridge modules that
+ * historically swallowed their own errors ("non-fatal soft sync") rethrow inside this
+ * context so the dispatcher can schedule a retry instead of losing the projection.
+ */
+const strictSyncContext = new AsyncLocalStorage<{ jobId: string; seq: number }>();
+
+export function isStrictSyncContext(): boolean {
+  return strictSyncContext.getStore() !== undefined;
+}
+
+/**
+ * Deterministic idempotency token for writes made inside an outbox job: `<jobId>#<n>`
+ * where n is the call order within the handler. A retried job replays the same code path
+ * and therefore produces the same tokens, so dedupe-keyed upserts never duplicate rows.
+ * Returns `null` outside a job.
+ */
+export function nextStrictSyncDedupeToken(): string | null {
+  const store = strictSyncContext.getStore();
+  if (!store) return null;
+  store.seq += 1;
+  return `${store.jobId}#${store.seq}`;
 }
 
 type OutboxClient = Pick<Prisma.TransactionClient, "platformSyncOutbox">;
@@ -84,6 +122,13 @@ export async function drainSyncOutbox(
     options.ids && options.ids.length > 0
       ? Prisma.sql`AND "id" IN (${Prisma.join(options.ids)})`
       : Prisma.empty;
+  // Only claim kinds this process can execute (handlers register lazily per module), so a
+  // worker never burns retry attempts on jobs owned by a module it has not loaded.
+  const registeredKinds = [...handlers.keys()];
+  if (registeredKinds.length === 0) {
+    return { processed: 0, succeeded: 0, failed: 0 };
+  }
+  const kindFilter = Prisma.sql`AND "kind" IN (${Prisma.join(registeredKinds)})`;
 
   const claimed = await prisma.$queryRaw<ClaimedRow[]>`
     UPDATE "PlatformSyncOutbox"
@@ -97,6 +142,7 @@ export async function drainSyncOutbox(
             OR ("status" = 'PROCESSING' AND "lockedAt" < NOW() - (${STALE_LOCK_MINUTES} * INTERVAL '1 minute'))
               )
           ${idFilter}
+          ${kindFilter}
         ORDER BY "createdAt"
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED
@@ -110,7 +156,9 @@ export async function drainSyncOutbox(
     const handler = handlers.get(job.kind as SyncJobKind);
     try {
       if (!handler) throw new Error(`No sync handler registered for kind ${job.kind}`);
-      await handler(job.payloadJson, job.id);
+      await strictSyncContext.run({ jobId: job.id, seq: 0 }, () =>
+        handler(job.payloadJson, job.id)
+      );
       await prisma.platformSyncOutbox.update({
         where: { id: job.id },
         data: { status: "DONE", processedAt: new Date(), lockedAt: null, lastError: null },
@@ -153,6 +201,23 @@ export async function getSyncOutboxBacklog(): Promise<{ pending: number; failed:
     prisma.platformSyncOutbox.count({ where: { status: "FAILED" } }),
   ]);
   return { pending, failed };
+}
+
+/**
+ * Durable dispatch for callers WITHOUT an open business transaction: persists the jobs
+ * (so a failure is retried later rather than lost) and runs them immediately.
+ * Callers that DO hold a transaction should use `enqueueSyncJob(tx, ...)` + drain instead.
+ */
+export async function dispatchSyncJobs(
+  jobs: Array<{ kind: SyncJobKind; payload: Record<string, unknown> }>
+): Promise<DrainResult> {
+  if (jobs.length === 0) return { processed: 0, succeeded: 0, failed: 0 };
+  const ids = await prisma.$transaction(async (tx) => {
+    const created: string[] = [];
+    for (const job of jobs) created.push(await enqueueSyncJob(tx, job.kind, job.payload));
+    return created;
+  });
+  return drainSyncOutbox({ ids });
 }
 
 /** Restores Date fields serialized as ISO strings inside job payloads. */

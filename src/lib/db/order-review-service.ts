@@ -36,7 +36,7 @@ import {
   type SubmittedOrderContract,
 } from "@/domain/order-review/types";
 import { prisma } from "./prisma";
-import { syncSubmittedOrderToLifecycle } from "./order-lifecycle-sync";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { getPublishedCatalogForConsumers } from "./catalog-studio-service";
 import { getPublishedRulesForConsumers } from "./rules-studio-service";
 import { buildPublishedCatalogRuntimeContext } from "@/domain/cpq/published-catalog-bridge";
@@ -593,7 +593,7 @@ export async function submitOrderForReview(
 
   const submittedOrder = mapSubmissionRowToContract(createdRow);
   // Propagate immediately to Screen 07 (/approval) & Screen 06 (/orders/[orderCode])
-  await syncSubmittedOrderToLifecycle(submittedOrder);
+  await runLifecycleJobs([{ kind: "LC_SUBMITTED_ORDER", payload: submittedOrder }]);
   return {
     submittedOrder,
     messageAr: `تم إرسال الطلب ${submittedOrder.orderId} بنجاح بحالة «مرسل» بانتظار مراجعة مصنع سنديان.`,

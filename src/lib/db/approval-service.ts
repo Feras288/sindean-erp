@@ -2,12 +2,11 @@ import QRCode from "qrcode";
 import { Prisma, type ApprovalOrderRecord } from "@prisma/client";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { enqueueLifecycleJobs, runLifecycleJobs } from "./lifecycle-outbox";
+import { drainSyncOutbox } from "./sync-outbox";
 import {
   reconcileSubmissionsToApproval,
-  syncApprovalStatusToOrders,
-  syncApprovedOrderToDownstreamFactory,
 } from "./order-lifecycle-sync";
-import { syncApprovalTransitionToWorkflow } from "./workflow-lifecycle-bridge";
 import { emitLiveBusinessNotification } from "./notifications-event-bridge";
 import { syncApprovalDecisionToPortal } from "./portal-finance-orders-bridge";
 import { seedApprovalData } from "../../../prisma/seed-approval";
@@ -489,6 +488,16 @@ export async function getApprovalWorkspace(
   role: ApprovalRoleKey
 ): Promise<ApprovalWorkspaceResponse> {
   await ensureSeeded();
+  // P1: retry any due lifecycle/workflow projection jobs (self-heal after a failed sync).
+  await drainSyncOutbox({ limit: 20 }).catch((err: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "lifecycle_outbox_drain_failed",
+        error: err instanceof Error ? err.message.slice(0, 300) : String(err),
+      })
+    );
+  });
   await reconcileSubmissionsToApproval();
 
   const [stateRow, materialStocks, rows, publishedCatalog] = await Promise.all([
@@ -644,14 +653,14 @@ export async function executeApprovalAction(
       };
 
       await persistApprovalOrder(order);
-      await syncApprovalStatusToOrders(order.orderCode, order.status);
-      await syncApprovalTransitionToWorkflow({
+      await runLifecycleJobs([{ kind: "LC_APPROVAL_STATUS", payload: { orderCode: order.orderCode, nextStatus: order.status } }]);
+      await runLifecycleJobs([{ kind: "WF_APPROVAL_TRANSITION", payload: {
         order,
         status: "IN_REVIEW",
         actorName: roleMeta.actorName,
         actorRole: "coordinator",
         actorRoleLabelAr: roleMeta.titleAr,
-      });
+      } }]);
       await syncApprovalDecisionToPortal({
         order,
         status: "IN_REVIEW",
@@ -720,15 +729,15 @@ export async function executeApprovalAction(
       };
 
       await persistApprovalOrder(order);
-      await syncApprovalStatusToOrders(order.orderCode, order.status);
-      await syncApprovalTransitionToWorkflow({
+      await runLifecycleJobs([{ kind: "LC_APPROVAL_STATUS", payload: { orderCode: order.orderCode, nextStatus: order.status } }]);
+      await runLifecycleJobs([{ kind: "WF_APPROVAL_TRANSITION", payload: {
         order,
         status: "AWAITING_APPROVAL",
         actorName: roleMeta.actorName,
         actorRole: "coordinator",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: note,
-      });
+      } }]);
       await syncApprovalDecisionToPortal({
         order,
         status: "AWAITING_APPROVAL",
@@ -796,15 +805,15 @@ export async function executeApprovalAction(
       };
 
       await persistApprovalOrder(order);
-      await syncApprovalStatusToOrders(order.orderCode, order.status);
-      await syncApprovalTransitionToWorkflow({
+      await runLifecycleJobs([{ kind: "LC_APPROVAL_STATUS", payload: { orderCode: order.orderCode, nextStatus: order.status } }]);
+      await runLifecycleJobs([{ kind: "WF_APPROVAL_TRANSITION", payload: {
         order,
         status: "CORRECTION_REQUIRED",
         actorName: roleMeta.actorName,
         actorRole: "coordinator",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: reason,
-      });
+      } }]);
       await syncApprovalDecisionToPortal({
         order,
         status: "CORRECTION_REQUIRED",
@@ -893,15 +902,15 @@ export async function executeApprovalAction(
       };
 
       await persistApprovalOrder(order);
-      await syncApprovalStatusToOrders(order.orderCode, order.status);
-      await syncApprovalTransitionToWorkflow({
+      await runLifecycleJobs([{ kind: "LC_APPROVAL_STATUS", payload: { orderCode: order.orderCode, nextStatus: order.status } }]);
+      await runLifecycleJobs([{ kind: "WF_APPROVAL_TRANSITION", payload: {
         order,
         status: "REJECTED",
         actorName: roleMeta.actorName,
         actorRole: "factory_manager",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: reason,
-      });
+      } }]);
       await syncApprovalDecisionToPortal({
         order,
         status: "REJECTED",
@@ -1271,32 +1280,41 @@ export async function executeApprovalAction(
           };
 
           await persistApprovalOrder(order, tx);
-          return { generatedDoors, specVersionId, shortageRecords };
+
+          // P1 outbox: downstream propagation (Screens 05/08/24 + Screen 25 workflow) is
+          // committed atomically with the approval and retried on failure — an approved
+          // order can never silently miss its work-order catalog / workflow entries.
+          const downstreamJobIds = await enqueueLifecycleJobs(tx, [
+            { kind: "LC_APPROVED_DOWNSTREAM", payload: { order } },
+            {
+              kind: "WF_APPROVAL_TRANSITION",
+              payload: {
+                order,
+                status: "APPROVED",
+                actorName: roleMeta.actorName,
+                actorRole: "factory_manager",
+                actorRoleLabelAr: roleMeta.titleAr,
+                noteAr: payload.shortageHandlingNoteAr?.trim() || null,
+                hasShortage,
+                shortageSummaryAr:
+                  shortageRecords.length > 0
+                    ? shortageRecords
+                        .map((s) => `${s.nameAr}: نقص ${s.shortageQty} ${s.unitAr}`)
+                        .join(" · ")
+                    : null,
+              },
+            },
+          ]);
+          return { generatedDoors, specVersionId, shortageRecords, downstreamJobIds };
         },
         { timeout: 20_000 }
       );
-      const { generatedDoors, specVersionId, shortageRecords } = approvalTx;
+      const { generatedDoors, specVersionId, downstreamJobIds } = approvalTx;
 
       // Mirror cleanly into Screen 06 (`OrderDetailRecord`) so "عرض تفاصيل الطلب" opens LIVE!
       await syncApprovedOrderToOrder360(order);
-      // Propagate to Screen 05 (/orders), Screen 08 (/revisions), and Screen 24 (/work-orders)
-      await syncApprovedOrderToDownstreamFactory(order);
-      // Propagate approval decision & generated doors cleanly into Screen 25 (/workflow)
-      await syncApprovalTransitionToWorkflow({
-        order,
-        status: "APPROVED",
-        actorName: roleMeta.actorName,
-        actorRole: "factory_manager",
-        actorRoleLabelAr: roleMeta.titleAr,
-        noteAr: payload.shortageHandlingNoteAr?.trim() || null,
-        hasShortage,
-        shortageSummaryAr:
-          shortageRecords.length > 0
-            ? shortageRecords
-                .map((s) => `${s.nameAr}: نقص ${s.shortageQty} ${s.unitAr}`)
-                .join(" · ")
-            : null,
-      });
+      // Run the committed downstream jobs (Screens 05/08/24 + Screen 25 workflow)
+      await drainSyncOutbox({ ids: downstreamJobIds });
       await syncApprovalDecisionToPortal({
         order,
         status: "APPROVED",

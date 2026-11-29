@@ -21,6 +21,7 @@ import type {
   WorkflowStageStatus,
 } from "@/domain/workflow/types";
 import { prisma } from "./prisma";
+import { isStrictSyncContext, nextStrictSyncDedupeToken } from "./sync-outbox";
 
 /**
  * End-to-End Live Cross-Department Workflow Materialization Bridge (Screen 25).
@@ -182,8 +183,14 @@ async function appendWorkflowEventSafe(params: {
   occurredAt?: Date;
 }): Promise<string> {
   const eventId = params.sourceEventId ?? makeLiveId("WFE-LIVE");
+  // P1: inside an outbox job the fallback key is deterministic (job id + call order), so a
+  // retried job upserts the same events instead of appending duplicates.
+  const jobToken = params.dedupeKey ? null : nextStrictSyncDedupeToken();
   const dedupeKey =
-    params.dedupeKey ?? `${params.sourceModule}::${params.commercialOrderId}::${eventId}`;
+    params.dedupeKey ??
+    (jobToken
+      ? `${params.sourceModule}::${params.commercialOrderId}::${params.eventType}::${jobToken}`
+      : `${params.sourceModule}::${params.commercialOrderId}::${eventId}`);
   const now = params.occurredAt ?? new Date();
 
   await prisma.workflowEvent.upsert({
@@ -462,8 +469,9 @@ export async function syncSubmittedOrderToWorkflow(
       dedupeKey: `04-order-review::submitted::${submitted.orderId}`,
       occurredAt: now,
     });
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -987,8 +995,9 @@ export async function syncApprovalTransitionToWorkflow(params: {
       // Unused var guard
       void reviewTaskId;
     }
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -1300,8 +1309,9 @@ export async function syncWorkOrderEventToWorkflow(params: {
         sourceModule: "24-work-orders",
       });
     }
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -1607,8 +1617,9 @@ export async function syncShopFloorDoorEventToWorkflow(params: {
         data: { status: "COMPLETED", completedAt: now },
       });
     }
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -1716,8 +1727,9 @@ export async function syncInventoryEventToWorkflow(params: {
         sourceModule: "14-inventory",
       });
     }
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -1859,8 +1871,9 @@ export async function syncPaymentEventToWorkflow(params: {
       reasonAr: params.noteAr ?? nextFin.policyNoteAr,
       sourceModule: "15-payments",
     });
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -1980,8 +1993,9 @@ export async function syncDeliveryEventToWorkflow(params: {
             : null,
       sourceModule: "16-delivery",
     });
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 
@@ -2240,8 +2254,9 @@ export async function syncRevisionEventToWorkflow(params: {
         sourceModule: "08-revision",
       });
     }
-  } catch {
-    // Non-fatal cross-screen bridge guard
+  } catch (err) {
+    // P1: inside an outbox job the failure must surface so it is retried, not lost.
+    if (isStrictSyncContext()) throw err;
   }
 }
 

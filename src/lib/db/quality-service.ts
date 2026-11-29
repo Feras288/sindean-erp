@@ -54,6 +54,7 @@ import {
 } from "@/domain/quality/types";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { emitLiveBusinessNotification } from "./notifications-event-bridge";
 import { getProductionBoardWorkspace } from "./production-board-service";
 import {
@@ -62,7 +63,6 @@ import {
   ConcurrentDoorModificationError,
 } from "./board-door-cas";
 import { syncQualityPassToPortal } from "./portal-finance-orders-bridge";
-import { syncShopFloorDoorEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 export class QualityServiceError extends Error {
   statusCode: number;
@@ -980,7 +980,7 @@ export async function executeQualityAction(
       doorCode: door.doorCode,
       decision: "PASSED",
     });
-    await syncShopFloorDoorEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
       orderCode: door.orderCode,
       doorCode: door.doorCode,
       eventKind: "QUALITY_PASSED",
@@ -989,7 +989,7 @@ export async function executeQualityAction(
       actorRole: "quality_inspector",
       actorRoleLabelAr: roleMeta.titleAr,
       noteAr: summaryNoteAr,
-    });
+    } }]);
     await syncQualityPassToPortal({
       orderCode: door.orderCode,
       doorCode: door.doorCode,
@@ -1413,7 +1413,7 @@ export async function executeQualityAction(
         targetStation: payload.targetStation,
         reworkReason: summaryNoteAr,
       });
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "QUALITY_FAILED",
@@ -1422,7 +1422,7 @@ export async function executeQualityAction(
         actorRole: "quality_inspector",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: summaryNoteAr,
-      });
+      } }]);
       await emitLiveBusinessNotification({
         dedupeSlug: `qc_rw_${row.inspectionCode}`,
         eventType: "production.rework",
@@ -1483,7 +1483,7 @@ export async function executeQualityAction(
         decision: "HOLD",
         reworkReason: summaryNoteAr,
       });
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "QUALITY_HOLD",
@@ -1492,7 +1492,7 @@ export async function executeQualityAction(
         actorRole: "quality_inspector",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: summaryNoteAr,
-      });
+      } }]);
     }
 
     await recordAuditEvent({

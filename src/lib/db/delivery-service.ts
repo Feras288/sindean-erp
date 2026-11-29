@@ -34,9 +34,9 @@ import type { Order360AuditEvent } from "@/domain/order-detail/types";
 import { getPaymentsWorkspace } from "./payments-service";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { emitLiveBusinessNotification } from "./notifications-event-bridge";
 import { syncDeliveryMilestoneToPortal } from "./portal-finance-orders-bridge";
-import { syncDeliveryEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 export class DeliveryServiceError extends Error {
   statusCode: number;
@@ -663,14 +663,14 @@ export async function executeDeliveryAction(
         })
         .catch(() => undefined);
 
-      await syncDeliveryEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_DELIVERY_EVENT", payload: {
         orderCode,
         permitCode,
         eventKind: "PERMIT_ISSUED",
         actorName: perms.actorName,
         actorRoleLabelAr: perms.titleAr,
         recipientName: payload.recipientContactName.trim(),
-      });
+      } }]);
 
       const workspace = await getDeliveryWorkspace(payload.role);
       return {
@@ -853,13 +853,13 @@ export async function executeDeliveryAction(
         });
       });
 
-      await syncDeliveryEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_DELIVERY_EVENT", payload: {
         orderCode: permit.orderCode,
         permitCode: permit.permitCode,
         eventKind: "SHIPMENT_DISPATCHED",
         actorName: perms.actorName,
         actorRoleLabelAr: perms.titleAr,
-      });
+      } }]);
       await syncDeliveryMilestoneToPortal({
         orderCode: permit.orderCode,
         phase: "DISPATCHED",
@@ -1045,14 +1045,14 @@ export async function executeDeliveryAction(
         })
         .catch(() => undefined);
 
-      await syncDeliveryEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_DELIVERY_EVENT", payload: {
         orderCode: permit.orderCode,
         permitCode: permit.permitCode,
         eventKind: "HANDOVER_COMPLETED",
         actorName: perms.actorName,
         actorRoleLabelAr: perms.titleAr,
         recipientName: payload.handoverRecipientName.trim(),
-      });
+      } }]);
       await syncDeliveryMilestoneToPortal({
         orderCode: permit.orderCode,
         phase: "DELIVERED",
