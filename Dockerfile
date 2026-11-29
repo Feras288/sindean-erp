@@ -7,7 +7,8 @@
 # Runtime configuration is injected ONLY through environment variables / secrets
 # (DATABASE_URL, SINDEAN_SESSION_SECRET, ...). No .env file is ever copied into the image.
 
-ARG NODE_VERSION=22.12.0
+# pnpm 11 requires Node >= 22.13; newer images also ship Corepack with current npm signing keys.
+ARG NODE_VERSION=22.23.5
 ARG PNPM_VERSION=11.18.0
 
 # ---------------------------------------------------------------------------
