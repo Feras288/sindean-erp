@@ -28,6 +28,22 @@ import {
 import { isValidSaudiMobile } from "@/domain/cpq/validator";
 import { getPublishedCatalogForConsumers } from "@/lib/db/catalog-studio-service";
 import { getPublishedRulesForConsumers } from "@/lib/db/rules-studio-service";
+import {
+  ALL_COMMERCIAL_SCOPE,
+  buildOwnerWhere,
+  canAccessOwnedRecord,
+  ownerStampForScope,
+  type CommercialDataScope,
+} from "@/lib/auth/data-scope";
+
+export class ConfiguratorScopeError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 404) {
+    super(message);
+    this.name = "ConfiguratorScopeError";
+    this.statusCode = statusCode;
+  }
+}
 
 function mapCustomerRow(row: {
   id: string;
@@ -107,11 +123,19 @@ function mapDraftRow(row: {
   };
 }
 
-function buildCleanFreshDraft(): CpqDraft {
+function buildTemplateVisibilityWhere(
+  scope: CommercialDataScope
+): Record<string, unknown> {
+  if (scope.kind === "ALL") return { ownerAccountId: null };
+  // External accounts see shared factory templates + their own private templates only.
+  return { OR: [{ ownerAccountId: null, ownerUserId: null }, buildOwnerWhere(scope)] };
+}
+
+function buildCleanFreshDraft(roleContext: CpqRoleContext = "coordinator"): CpqDraft {
   return {
     schemaVersion: CPQ_SCHEMA_VERSION,
     draftId: createDraftCode(),
-    roleContext: "coordinator",
+    roleContext,
     customer: null,
     lines: [
       createNewLine([], {
@@ -128,7 +152,12 @@ function buildCleanFreshDraft(): CpqDraft {
   };
 }
 
-export async function getConfiguratorBootstrap(draftCode?: string) {
+export async function getConfiguratorBootstrap(
+  draftCode?: string,
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
+) {
+  const ownerWhere = buildOwnerWhere(scope);
+  const isExternalScope = scope.kind === "ACCOUNT";
   const [
     customersRows,
     templatesRows,
@@ -137,17 +166,22 @@ export async function getConfiguratorBootstrap(draftCode?: string) {
     publishedRaw,
     publishedRulesRaw,
   ] = await Promise.all([
-    prisma.customerDirectory.findMany({
-      orderBy: [{ isSeeded: "desc" }, { createdAt: "desc" }],
-    }),
+    // External accounts never receive the internal customer directory (names, mobiles, addresses).
+    isExternalScope
+      ? Promise.resolve([])
+      : prisma.customerDirectory.findMany({
+          orderBy: [{ isSeeded: "desc" }, { createdAt: "desc" }],
+        }),
     prisma.doorTemplate.findMany({
+      where: buildTemplateVisibilityWhere(scope),
       orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
     }),
     prisma.orderSubmission.findMany({
+      where: ownerWhere,
       select: { draftCode: true },
     }),
     prisma.configuratorDraft.findMany({
-      where: { status: { not: "SUBMITTED" } },
+      where: { status: { not: "SUBMITTED" }, ...ownerWhere },
       orderBy: { updatedAt: "desc" },
       take: 8,
       select: {
@@ -197,8 +231,10 @@ export async function getConfiguratorBootstrap(draftCode?: string) {
       where: { draftCode },
     });
     // Never reopen an already-submitted draft for editing under the same draftCode!
+    // Never open a draft owned by another commercial account (P0-1).
     if (
       candidate &&
+      canAccessOwnedRecord(scope, candidate) &&
       candidate.status !== "SUBMITTED" &&
       !submittedDraftCodes.has(candidate.draftCode)
     ) {
@@ -206,7 +242,7 @@ export async function getConfiguratorBootstrap(draftCode?: string) {
     }
   } else {
     const unsubmitted = await prisma.configuratorDraft.findMany({
-      where: { status: { not: "SUBMITTED" } },
+      where: { status: { not: "SUBMITTED" }, ...ownerWhere },
       orderBy: { updatedAt: "desc" },
       take: 10,
     });
@@ -221,7 +257,7 @@ export async function getConfiguratorBootstrap(draftCode?: string) {
         rulesVersion: publishedRules?.rulesVersion ?? null,
       }
     : {
-        ...buildCleanFreshDraft(),
+        ...buildCleanFreshDraft(isExternalScope ? "distributor" : "coordinator"),
         catalogVersion: publishedCatalog?.catalogVersion ?? null,
         rulesVersion: publishedRules?.rulesVersion ?? null,
       };
@@ -314,7 +350,8 @@ export async function createCustomerRecord(input: {
  */
 export async function upsertConfiguratorDraft(
   draft: CpqDraft,
-  status: "DRAFT" | "READY_FOR_REVIEW" = "DRAFT"
+  status: "DRAFT" | "READY_FOR_REVIEW" = "DRAFT",
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
 ): Promise<{ draft: CpqDraft; savedAt: string }> {
   let draftCode =
     draft.draftId && draft.draftId.trim().length >= 4
@@ -329,12 +366,18 @@ export async function upsertConfiguratorDraft(
     }),
     prisma.configuratorDraft.findUnique({
       where: { draftCode },
-      select: { status: true },
+      select: { status: true, ownerAccountId: true, ownerUserId: true },
     }),
   ]);
-  if (existingSubmission || existingDraft?.status === "SUBMITTED") {
+  // P0-1: an external account can NEVER overwrite another account's (or an internal) draft.
+  // A foreign draftCode is treated as unknown: the save forks into a brand-new owned draft.
+  const foreignDraft = Boolean(existingDraft) && !canAccessOwnedRecord(scope, existingDraft);
+  if (existingSubmission || existingDraft?.status === "SUBMITTED" || foreignDraft) {
     draftCode = createDraftCode();
   }
+  const owner = ownerStampForScope(scope);
+  const roleContext: CpqRoleContext =
+    scope.kind === "ACCOUNT" ? "distributor" : draft.roleContext || "coordinator";
 
   // Strip any accidental raw data URLs if ever passed inside attachments metadata
   const safeAttachments = (draft.attachments ?? []).map((att) => ({
@@ -353,7 +396,7 @@ export async function upsertConfiguratorDraft(
     where: { draftCode },
     update: {
       schemaVersion: draft.schemaVersion || CPQ_SCHEMA_VERSION,
-      roleContext: draft.roleContext || "coordinator",
+      roleContext,
       customerId: draft.customer?.id ?? null,
       customerSnapshotJson: (draft.customer ?? null) as unknown as object,
       linesJson: (draft.lines ?? []) as unknown as object,
@@ -365,7 +408,7 @@ export async function upsertConfiguratorDraft(
     create: {
       draftCode,
       schemaVersion: draft.schemaVersion || CPQ_SCHEMA_VERSION,
-      roleContext: draft.roleContext || "coordinator",
+      roleContext,
       customerId: draft.customer?.id ?? null,
       customerSnapshotJson: (draft.customer ?? null) as unknown as object,
       linesJson: (draft.lines ?? []) as unknown as object,
@@ -373,6 +416,8 @@ export async function upsertConfiguratorDraft(
       paymentInfoJson: (draft.paymentInfo ?? createBlankPaymentInfo()) as unknown as object,
       notes: draft.notes ?? "",
       status,
+      ownerAccountId: owner.ownerAccountId,
+      ownerUserId: owner.ownerUserId,
     },
   });
 
@@ -382,43 +427,75 @@ export async function upsertConfiguratorDraft(
   };
 }
 
-export async function listTemplates(): Promise<DoorTemplateRecord[]> {
+export async function listTemplates(
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
+): Promise<DoorTemplateRecord[]> {
   const rows = await prisma.doorTemplate.findMany({
+    where: buildTemplateVisibilityWhere(scope),
     orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
   });
   return rows.map(mapTemplateRow);
 }
 
-export async function createTemplateRecord(input: {
-  name: string;
-  description?: string;
-  configuration: DoorConfiguration;
-}): Promise<DoorTemplateRecord> {
+export async function createTemplateRecord(
+  input: {
+    name: string;
+    description?: string;
+    configuration: DoorConfiguration;
+  },
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
+): Promise<DoorTemplateRecord> {
   const name = input.name.trim();
   if (name.length < 2) {
     throw new Error("اسم القالب مطلوب ويجب ألا يقل عن حرفين.");
   }
 
+  const owner = ownerStampForScope(scope);
   const created = await prisma.doorTemplate.create({
     data: {
       name,
       description: input.description?.trim() || null,
       configJson: input.configuration as unknown as object,
       isDefault: false,
+      ownerAccountId: owner.ownerAccountId,
+      ownerUserId: owner.ownerUserId,
     },
   });
 
   return mapTemplateRow(created);
 }
 
+/**
+ * Templates may only be mutated by their owner: external accounts manage their own
+ * private templates; shared factory templates are internal-managed only (P0-1).
+ */
+async function assertTemplateMutable(
+  id: string,
+  scope: CommercialDataScope
+): Promise<void> {
+  const row = await prisma.doorTemplate.findUnique({
+    where: { id },
+    select: { ownerAccountId: true, ownerUserId: true },
+  });
+  const isShared = Boolean(row) && !row!.ownerAccountId && !row!.ownerUserId;
+  const allowed =
+    Boolean(row) &&
+    (scope.kind === "ALL" ? isShared : canAccessOwnedRecord(scope, row));
+  if (!allowed) {
+    throw new ConfiguratorScopeError("القالب المطلوب غير موجود ضمن نطاق حسابك.", 404);
+  }
+}
+
 export async function renameTemplateRecord(
   id: string,
-  name: string
+  name: string,
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
 ): Promise<DoorTemplateRecord> {
   const trimmed = name.trim();
   if (trimmed.length < 2) {
     throw new Error("اسم القالب الجديد غير صالح.");
   }
+  await assertTemplateMutable(id, scope);
 
   const updated = await prisma.doorTemplate.update({
     where: { id },
@@ -428,6 +505,10 @@ export async function renameTemplateRecord(
   return mapTemplateRow(updated);
 }
 
-export async function deleteTemplateRecord(id: string): Promise<void> {
+export async function deleteTemplateRecord(
+  id: string,
+  scope: CommercialDataScope = ALL_COMMERCIAL_SCOPE
+): Promise<void> {
+  await assertTemplateMutable(id, scope);
   await prisma.doorTemplate.delete({ where: { id } });
 }

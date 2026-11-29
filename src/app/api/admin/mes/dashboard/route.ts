@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
-import { extractSessionFromRequest } from "@/lib/auth/mes-session";
+import { requireLegacyMesSession } from "@/lib/auth/legacy-mes-guard";
 import { listMesDashboardData } from "@/lib/db/mes-repository";
 
 export async function GET(request: Request) {
-  const session = extractSessionFromRequest(request);
-  if (!session) {
-    return NextResponse.json(
-      { ok: false, error: "UNAUTHORIZED" },
-      { status: 401 }
-    );
-  }
+  // P0-6: disabled in locked-down production; shared-PIN session required otherwise.
+  const guard = requireLegacyMesSession(request);
+  if (!guard.ok) return guard.response;
+  const session = guard.session;
 
   try {
     const data = await listMesDashboardData();

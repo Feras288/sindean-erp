@@ -5,6 +5,7 @@ import type {
   AuditPeriodPreset,
   AuditRoleKey,
 } from "@/domain/audit/types";
+import { resolveAuditWindowSinceIso } from "@/domain/audit/engine";
 import { requirePageAuth } from "@/lib/auth/page-guard";
 import { getAuditWorkspace } from "@/lib/db/audit-service";
 import { resolveDemoFlag } from "@/lib/runtime/demo-guard";
@@ -84,14 +85,24 @@ export default async function AuditPage({ searchParams }: AuditPageProps) {
     ? rawEntityType
     : undefined;
 
-  const initialWorkspace = await getAuditWorkspace(auth.effectiveRole);
-
   const resolvedOrderId = sp.orderId?.trim() || null;
+  const effectivePeriod: AuditPeriodPreset =
+    resolvedOrderId && !sp.period ? "all" : initialPeriod;
+
+  // P1: only the window needed by the initial period (or the deep-linked order's full trail)
+  // is loaded and serialized into the RSC payload — never the whole ledger.
+  const initialWorkspace = await getAuditWorkspace(auth.effectiveRole, {
+    sinceIso: resolveAuditWindowSinceIso({
+      preset: effectivePeriod === "custom" ? "last_30d" : effectivePeriod,
+      referenceNowIso: new Date().toISOString(),
+    }),
+    relatedOrderId: resolvedOrderId,
+  });
 
   return (
     <AuditWorkspaceClient
       initialWorkspace={initialWorkspace}
-      initialPeriod={resolvedOrderId && !sp.period ? "all" : initialPeriod}
+      initialPeriod={effectivePeriod}
       initialSearch={sp.q ?? resolvedOrderId ?? ""}
       initialEntityId={sp.entityId ?? null}
       initialEntityType={initialEntityType}

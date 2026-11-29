@@ -43,6 +43,44 @@ export function runDummyPasswordCheck(): void {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Non-blocking variants (P0-6): scrypt runs on the libuv threadpool so a burst of
+// login attempts can never freeze the Node.js event loop for every other user.
+// ---------------------------------------------------------------------------
+
+function scryptAsync(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+}
+
+export async function hashPasswordAsync(plainPassword: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = await scryptAsync(plainPassword, salt);
+  return `${salt}:${derived.toString("hex")}`;
+}
+
+export async function verifyPasswordAsync(
+  plainPassword: string,
+  storedHash: string
+): Promise<boolean> {
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = await scryptAsync(plainPassword, salt);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export async function runDummyPasswordCheckAsync(): Promise<void> {
+  await scryptAsync("sindean-timing-guard", "00112233445566778899aabbccddeeff");
+}
+
 export type IdentifierParseResult =
   | { type: "email"; normalized: string }
   | { type: "phone"; normalized: string }

@@ -35,6 +35,9 @@ describe("SINDEAN Order 360° PostgreSQL API Integration", () => {
       action: "RESET_ORDER_360",
       role: "factory_manager",
     });
+    // P0-3: confirmation now lands in the Screen 15 ledger — restore canonical finance fixtures
+    const { executePaymentsAction } = await import("@/lib/db/payments-service");
+    await executePaymentsAction({ action: "RESET_DEMO_DATA", role: "factory_manager" });
   });
 
   it("loads ORD-2026-0042 with real scannable QR SVGs and strips internalComments server-side for distributor", async () => {
@@ -87,7 +90,10 @@ describe("SINDEAN Order 360° PostgreSQL API Integration", () => {
       role: "factory_manager",
       paymentRef: "PAY-2026-0042-02",
     });
-    expect(dupConfirm.status).toBe(409);
+    // P0-3: confirmation is now delegated to the Screen 15 ledger, whose sync rewrites the projection
+    // with ledger payment IDs — the legacy ref then resolves to 404 (unknown) or 409 (already confirmed);
+    // either way a second confirmation can never succeed.
+    expect([404, 409]).toContain(dupConfirm.status);
 
     // 5. Create Revision R03 -> MUST NOT mutate frozen SPEC-ORD42-V2!
     const revRes = await makePostReq("ORD-2026-0042", {

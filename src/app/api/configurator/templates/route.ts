@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { DoorConfiguration } from "@/domain/cpq/types";
 import { resolveApiAuthContext } from "@/lib/auth/api-guard";
+import { resolveCommercialDataScope } from "@/lib/auth/data-scope";
 import {
+  ConfiguratorScopeError,
   createTemplateRecord,
   deleteTemplateRecord,
   listTemplates,
@@ -23,7 +25,7 @@ export async function GET(request: NextRequest) {
     });
     if (!auth.ok) return auth.response;
 
-    const templates = await listTemplates();
+    const templates = await listTemplates(resolveCommercialDataScope(auth.actor));
     return NextResponse.json({ templates }, { status: 200 });
   } catch (error) {
     console.error("GET /api/configurator/templates failed:", error);
@@ -66,7 +68,7 @@ export async function POST(request: NextRequest) {
       name: String(body.name ?? ""),
       description: body.description,
       configuration: body.configuration,
-    });
+    }, resolveCommercialDataScope(auth.actor));
 
     return NextResponse.json({ template }, { status: 201 });
   } catch (error) {
@@ -97,9 +99,16 @@ export async function PATCH(request: NextRequest) {
         { status: 400 }
       );
     }
-    const template = await renameTemplateRecord(body.id, body.name);
+    const template = await renameTemplateRecord(
+      body.id,
+      body.name,
+      resolveCommercialDataScope(auth.actor)
+    );
     return NextResponse.json({ template }, { status: 200 });
   } catch (error) {
+    if (error instanceof ConfiguratorScopeError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
     const msg = error instanceof Error ? error.message : "تعذر إعادة تسمية القالب.";
     return NextResponse.json({ error: msg }, { status: 400 });
   }
@@ -124,9 +133,12 @@ export async function DELETE(request: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: "معرف القالب مطلوب للحذف." }, { status: 400 });
     }
-    await deleteTemplateRecord(id);
+    await deleteTemplateRecord(id, resolveCommercialDataScope(auth.actor));
     return NextResponse.json({ ok: true }, { status: 200 });
   } catch (error) {
+    if (error instanceof ConfiguratorScopeError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
     console.error("DELETE /api/configurator/templates failed:", error);
     return NextResponse.json({ error: "تعذر حذف القالب." }, { status: 400 });
   }

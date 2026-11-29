@@ -3,6 +3,7 @@ import React from "react";
 import { OrderReviewClient } from "@/components/order-review/OrderReviewClient";
 import type { CpqRoleContext } from "@/domain/cpq/types";
 import { requirePageAuth } from "@/lib/auth/page-guard";
+import { resolveCommercialDataScope } from "@/lib/auth/data-scope";
 import { getOrderReviewBootstrap } from "@/lib/db/order-review-service";
 import { resolveDemoFlag } from "@/lib/runtime/demo-guard";
 
@@ -48,10 +49,12 @@ export default async function OrderReviewPage({
   });
 
   const role = mapToCpqRoleContext(auth.effectiveRole);
+  // P0-1: SSR/RSC props are scoped to the caller's commercial account BEFORE serialization.
   const bootstrap = await getOrderReviewBootstrap({
     draftCode: params.draft,
     orderId: params.orderId,
     role,
+    scope: resolveCommercialDataScope(auth.actor),
   });
 
   return (

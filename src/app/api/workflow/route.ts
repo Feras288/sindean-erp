@@ -19,7 +19,9 @@ export async function GET(request: Request) {
     });
     if (!auth.ok) return auth.response;
 
-    const workspace = await getWorkflowWorkspace(auth.effectiveRole);
+    const workspace = await getWorkflowWorkspace(auth.effectiveRole, {
+      focusOrderCode: searchParams.get("orderId"),
+    });
     return NextResponse.json(workspace, { status: 200 });
   } catch (err) {
     console.error("[GET /api/workflow]", err);

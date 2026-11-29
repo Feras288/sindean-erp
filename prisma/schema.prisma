@@ -46,6 +46,24 @@ model User {
   @@index([role])
 }
 
+/// P1 Transactional outbox: cross-screen projection jobs written in the SAME transaction
+/// as the authoritative change, dispatched after commit and retried with backoff.
+model PlatformSyncOutbox {
+  id          String    @id @default(cuid())
+  kind        String    // FINANCE_ORDER_FINANCIALS | FINANCE_PORTAL_DECISION | FINANCE_PORTAL_REVISION_TOTAL
+  payloadJson Json
+  status      String    @default("PENDING") // PENDING | PROCESSING | DONE | FAILED
+  attempts    Int       @default(0)
+  lastError   String?
+  availableAt DateTime  @default(now())
+  lockedAt    DateTime?
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([status, availableAt])
+  @@index([kind, createdAt])
+}
+
 model LoginThrottle {
   key            String    @id
   failedAttempts Int       @default(0)
@@ -413,10 +431,13 @@ model DoorTemplate {
   description String?
   configJson  Json
   isDefault   Boolean  @default(false)
+  ownerAccountId String? // null = shared factory template (internal-managed); set = private external template
+  ownerUserId    String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([isDefault, createdAt(sort: Desc)])
+  @@index([ownerAccountId])
 }
 
 model ConfiguratorDraft {
@@ -431,11 +452,15 @@ model ConfiguratorDraft {
   paymentInfoJson      Json?
   notes                String?
   status               String   @default("DRAFT") // DRAFT | READY_FOR_REVIEW | SUBMITTED
+  ownerAccountId       String?  // External billing account owner (e.g. BP-DIST-MODERN); null = internal/staff draft
+  ownerUserId          String?  // Creating IAM user (e.g. USR-DIST-001)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
   @@index([updatedAt(sort: Desc)])
   @@index([status])
+  @@index([ownerAccountId])
+  @@index([ownerUserId])
 }
 
 // ============================================================================
@@ -475,11 +500,15 @@ model OrderSubmission {
   acknowledgedWarnJson  Json?
   activityLogJson       Json
   notes                 String?
+  ownerAccountId        String?  // External billing account owner; null = internal/staff submission
+  ownerUserId           String?  // Submitting IAM user
   submittedAt           DateTime @default(now())
   createdAt             DateTime @default(now())
 
   @@index([draftCode])
   @@index([submittedAt(sort: Desc)])
+  @@index([ownerAccountId])
+  @@index([ownerUserId])
 }
 
 // ============================================================================
@@ -1701,7 +1730,10 @@ model DeliveryPermitRecord {
   id                          String    @id @default(cuid())
   permitCode                  String    @unique
   idempotencyKey              String?   @unique
-  orderCode                   String    @unique
+  /// One ACTIVE permit per order is enforced by the partial unique index
+  /// "DeliveryPermitRecord_active_orderCode_key" (WHERE status <> 'CANCELLED', migration 0004);
+  /// cancelled permits are kept as immutable history.
+  orderCode                   String
   customerName                String
   distributorName             String?
   billingPartyName            String
@@ -1746,6 +1778,7 @@ model DeliveryPermitRecord {
   @@index([status])
   @@index([driverId])
   @@index([issuedAt(sort: Desc)])
+  @@index([orderCode])
 }
 
 model DeliveryAuditEvent {

@@ -119,8 +119,10 @@ async function reconcileLiveCanonicalData(): Promise<{
           approvedTotalHalala: true,
         },
       }),
-      prisma.deliveryPermitRecord.findUnique({
-        where: { orderCode: "ORD-2026-0042" },
+      // Latest ACTIVE permit (cancelled permits are kept as history since P1).
+      prisma.deliveryPermitRecord.findFirst({
+        where: { orderCode: "ORD-2026-0042", status: { not: "CANCELLED" } },
+        orderBy: { issuedAt: "desc" },
         select: {
           status: true,
           deliveredAt: true,

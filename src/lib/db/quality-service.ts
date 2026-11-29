@@ -54,10 +54,15 @@ import {
 } from "@/domain/quality/types";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { emitLiveBusinessNotification } from "./notifications-event-bridge";
 import { getProductionBoardWorkspace } from "./production-board-service";
+import {
+  casUpdateBoardDoor,
+  claimBoardDoorVersion,
+  ConcurrentDoorModificationError,
+} from "./board-door-cas";
 import { syncQualityPassToPortal } from "./portal-finance-orders-bridge";
-import { syncShopFloorDoorEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 export class QualityServiceError extends Error {
   statusCode: number;
@@ -318,10 +323,24 @@ async function recordAuditEvent(params: {
   });
 }
 
+/**
+ * P0-4: takes the door's version lease before any QC satellite rows are written, so a
+ * concurrent station scan / board action can never interleave with this decision.
+ */
+async function leaseBoardDoor(door: ProductionBoardDoorDto): Promise<void> {
+  try {
+    door.version = await claimBoardDoorVersion(door.doorCode, door.version);
+  } catch (err) {
+    if (err instanceof ConcurrentDoorModificationError) {
+      throw new QualityServiceError(err.message, 409, err.code);
+    }
+    throw err;
+  }
+}
+
 async function persistBoardDoor(door: ProductionBoardDoorDto): Promise<void> {
-  await prisma.productionBoardDoor.update({
-    where: { doorCode: door.doorCode },
-    data: {
+  try {
+    door.version = await casUpdateBoardDoor(door.doorCode, door.version, {
       locationKind: door.locationKind,
       locationStation: door.locationStation,
       enteredLocationAt: new Date(door.enteredLocationAt),
@@ -343,9 +362,13 @@ async function persistBoardDoor(door: ProductionBoardDoorDto): Promise<void> {
       eventsJson: door.events as unknown as Prisma.InputJsonValue,
       qualityRecordsJson:
         door.qualityRecords as unknown as Prisma.InputJsonValue,
-      version: { increment: 1 },
-    },
-  });
+    });
+  } catch (err) {
+    if (err instanceof ConcurrentDoorModificationError) {
+      throw new QualityServiceError(err.message, 409, err.code);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -865,6 +888,8 @@ export async function executeQualityAction(
       payload.summaryNoteAr?.trim() ||
       `اجتاز جميع البنود الستة بنجاح وفق المواصفات المعتمدة (${door.specVersion}).`;
 
+    await leaseBoardDoor(door);
+
     const updatedInsp = await prisma.qualityInspectionRecord.update({
       where: { id: row.id },
       data: {
@@ -955,7 +980,7 @@ export async function executeQualityAction(
       doorCode: door.doorCode,
       decision: "PASSED",
     });
-    await syncShopFloorDoorEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
       orderCode: door.orderCode,
       doorCode: door.doorCode,
       eventKind: "QUALITY_PASSED",
@@ -964,7 +989,7 @@ export async function executeQualityAction(
       actorRole: "quality_inspector",
       actorRoleLabelAr: roleMeta.titleAr,
       noteAr: summaryNoteAr,
-    });
+    } }]);
     await syncQualityPassToPortal({
       orderCode: door.orderCode,
       doorCode: door.doorCode,
@@ -1154,6 +1179,8 @@ export async function executeQualityAction(
     const recPlan = computeRecommendedReworkPlan(payload.defects);
     const routeSteps = buildReworkRouteSteps(payload.targetStation);
     const createdDefectCodes: string[] = [];
+
+    await leaseBoardDoor(door);
 
     for (const d of payload.defects) {
       const defMeta = (liveReasonsMap[d.reasonCode] ?? DEFECT_REASON_MAP[d.reasonCode])!;
@@ -1386,7 +1413,7 @@ export async function executeQualityAction(
         targetStation: payload.targetStation,
         reworkReason: summaryNoteAr,
       });
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "QUALITY_FAILED",
@@ -1395,7 +1422,7 @@ export async function executeQualityAction(
         actorRole: "quality_inspector",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: summaryNoteAr,
-      });
+      } }]);
       await emitLiveBusinessNotification({
         dedupeSlug: `qc_rw_${row.inspectionCode}`,
         eventType: "production.rework",
@@ -1456,7 +1483,7 @@ export async function executeQualityAction(
         decision: "HOLD",
         reworkReason: summaryNoteAr,
       });
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "QUALITY_HOLD",
@@ -1465,7 +1492,7 @@ export async function executeQualityAction(
         actorRole: "quality_inspector",
         actorRoleLabelAr: roleMeta.titleAr,
         noteAr: summaryNoteAr,
-      });
+      } }]);
     }
 
     await recordAuditEvent({
@@ -1575,6 +1602,8 @@ export async function executeQualityAction(
 
     const routeSteps = buildReworkRouteSteps(targetStation);
     const finalReason = payload.reasonAr?.trim() || planRow.reasonAr;
+
+    await leaseBoardDoor(door);
 
     const updatedPlan = await prisma.qualityReworkPlan.update({
       where: { id: planRow.id },
@@ -1783,6 +1812,8 @@ export async function executeQualityAction(
       resultAr: "بانتظار إعادة الفحص",
       notesAr: `اكتملت عمليات إعادة العمل وعاد الباب ${door.doorCode} لإنشاء محاولة فحص جديدة مستقلة.`,
     });
+
+    await leaseBoardDoor(door);
 
     if (planRow) {
       await prisma.qualityReworkPlan.update({

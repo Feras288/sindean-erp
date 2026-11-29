@@ -52,7 +52,10 @@ export default async function WorkflowPage({ searchParams }: WorkflowPageProps) 
     ? "map"
     : "overview";
 
-  const initialWorkspace = await getWorkflowWorkspace(auth.effectiveRole);
+  // P1: deep-linked orders stay visible even after leaving the live retention window.
+  const initialWorkspace = await getWorkflowWorkspace(auth.effectiveRole, {
+    focusOrderCode: sp.orderId ?? null,
+  });
 
   return (
     <WorkflowWorkspaceClient

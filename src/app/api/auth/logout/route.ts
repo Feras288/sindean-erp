@@ -4,6 +4,7 @@ import {
   getPlatformSessionFromRequest,
 } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
+import { describeClientIpForAudit } from "@/lib/security/client-ip";
 
 export async function POST(request: Request) {
   const session = getPlatformSessionFromRequest(request);
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
             userId: null,
             identifier: session.email,
             eventType: "LOGOUT",
-            ipAddress: request.headers.get("x-forwarded-for") ?? "local",
+            ipAddress: describeClientIpForAudit(request),
           },
         })
         .catch(() => {}),
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
               userId: null,
               identifier: session.sessionId,
               eventType: "SESSION_REVOKED",
-              ipAddress: request.headers.get("x-forwarded-for") ?? "local",
+              ipAddress: describeClientIpForAudit(request),
             },
           })
           .catch(() => {})

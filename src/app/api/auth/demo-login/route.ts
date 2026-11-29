@@ -10,6 +10,7 @@ import {
   signPlatformSession,
 } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
+import { describeClientIpForAudit } from "@/lib/security/client-ip";
 import { guardDemoOnlyEndpoint } from "@/lib/runtime/demo-guard";
 
 const demoLoginSchema = z.object({
@@ -61,7 +62,7 @@ export async function POST(request: Request) {
         userId: user.id,
         identifier: user.email,
         eventType: "DEMO_ROLE_LOGIN",
-        ipAddress: request.headers.get("x-forwarded-for") ?? "local",
+        ipAddress: describeClientIpForAudit(request),
         userAgent: request.headers.get("user-agent")?.slice(0, 240) ?? null,
       },
     });

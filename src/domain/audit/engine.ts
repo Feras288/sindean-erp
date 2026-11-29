@@ -91,6 +91,20 @@ export function shiftDateKeyDays(dateKey: string, deltaDays: number): string {
   return getRiyadhDatePartsFromMs(start + deltaDays * DAY_MS).dateKey;
 }
 
+/**
+ * Lower bound (ISO) of the server-side audit window needed to serve a period filter.
+ * `null` means "no lower bound" (`all`, or an invalid custom range).
+ */
+export function resolveAuditWindowSinceIso(params: {
+  preset: AuditPeriodPreset;
+  referenceNowIso: string;
+  customStartDate?: string;
+  customEndDate?: string;
+}): string | null {
+  const window = resolveAuditPeriodWindow(params);
+  return window.valid && window.startMs !== null ? new Date(window.startMs).toISOString() : null;
+}
+
 export function resolveAuditPeriodWindow(params: {
   preset: AuditPeriodPreset;
   referenceNowIso: string;

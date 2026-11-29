@@ -51,6 +51,7 @@ import {
   filterAuditEvents,
   formatRiyadhAuditDateTime,
   getRiyadhDatePartsFromMs,
+  resolveAuditWindowSinceIso,
   shiftDateKeyDays,
 } from "@/domain/audit/engine";
 import type {
@@ -285,12 +286,108 @@ export function AuditWorkspaceClient({
     pushToast("success", "تمت إعادة ضبط جميع الفلاتر إلى الإعداد الافتراضي.");
   }, [defaultTodayKey, pushToast]);
 
+  // -------------------------------------------------------------------------
+  // P1: bounded server window of the append-only ledger
+  // -------------------------------------------------------------------------
+  const loadedWindow = workspace.window ?? null;
+  const [windowBusy, setWindowBusy] = useState(false);
+
+  const buildWindowQuery = useCallback(
+    (params: { role: AuditRoleKey; sinceIso: string | null; orderId: string | null; before?: string | null }) => {
+      const q = new URLSearchParams({ role: params.role });
+      if (params.sinceIso) q.set("since", params.sinceIso);
+      if (params.orderId) q.set("orderId", params.orderId);
+      if (params.before) q.set("before", params.before);
+      return `/api/audit?${q.toString()}`;
+    },
+    []
+  );
+
+  const requiredSinceIso = useMemo(
+    () =>
+      resolveAuditWindowSinceIso({
+        preset: filters.period,
+        referenceNowIso: workspace.generatedAt,
+        customStartDate: filters.customStartDate,
+        customEndDate: filters.customEndDate,
+      }),
+    [filters.period, filters.customStartDate, filters.customEndDate, workspace.generatedAt]
+  );
+
+  const reloadWindow = useCallback(
+    async (sinceIso: string | null, orderId: string | null) => {
+      setWindowBusy(true);
+      try {
+        const res = await fetch(buildWindowQuery({ role, sinceIso, orderId }), {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("window");
+        setWorkspace((await res.json()) as AuditWorkspaceResponse);
+        setPage(1);
+      } catch {
+        pushToast("error", "تعذر تحميل نطاق السجل المطلوب من الخادم.");
+      } finally {
+        setWindowBusy(false);
+      }
+    },
+    [buildWindowQuery, role, pushToast]
+  );
+
+  // Widen the server window when the period filter reaches further back than what is loaded.
+  useEffect(() => {
+    if (!loadedWindow || loadedWindow.relatedOrderId || windowBusy) return;
+    const loadedSinceMs = loadedWindow.sinceIso ? Date.parse(loadedWindow.sinceIso) : null;
+    if (loadedSinceMs === null) return; // already unbounded in time
+    const neededMs = requiredSinceIso ? Date.parse(requiredSinceIso) : null;
+    if (neededMs === null || neededMs < loadedSinceMs) {
+      void reloadWindow(requiredSinceIso, null);
+    }
+  }, [loadedWindow, requiredSinceIso, reloadWindow, windowBusy]);
+
+  const loadOlderEvents = useCallback(async () => {
+    if (!loadedWindow?.olderCursor) return;
+    setWindowBusy(true);
+    try {
+      const res = await fetch(
+        buildWindowQuery({
+          role,
+          sinceIso: loadedWindow.sinceIso,
+          orderId: loadedWindow.relatedOrderId,
+          before: loadedWindow.olderCursor,
+        }),
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error("older");
+      const older = (await res.json()) as AuditWorkspaceResponse;
+      setWorkspace((prev) => {
+        const seen = new Set(prev.events.map((e) => e.eventId));
+        const merged = [...prev.events, ...older.events.filter((e) => !seen.has(e.eventId))];
+        return {
+          ...prev,
+          events: merged,
+          liveSyncMeta: { ...older.liveSyncMeta, visibleEventsCount: merged.length },
+          window: older.window
+            ? { ...older.window, loadedCount: merged.length }
+            : prev.window,
+        };
+      });
+    } catch {
+      pushToast("error", "تعذر تحميل الأحداث الأقدم حالياً.");
+    } finally {
+      setWindowBusy(false);
+    }
+  }, [buildWindowQuery, loadedWindow, role, pushToast]);
+
   // Switch Role (live server RBAC query!)
   const handleRoleChange = async (nextRole: AuditRoleKey) => {
     setBusy(true);
     try {
       const res = await fetch(
-        `/api/audit?role=${encodeURIComponent(nextRole)}`,
+        buildWindowQuery({
+          role: nextRole,
+          sinceIso: loadedWindow?.sinceIso ?? null,
+          orderId: loadedWindow?.relatedOrderId ?? null,
+        }),
         { cache: "no-store" }
       );
       if (!res.ok) throw new Error("فشل تحميل صلاحيات الدور");
@@ -1621,6 +1718,60 @@ export function AuditWorkspaceClient({
                         </div>
                       )}
                     </>
+                  )}
+
+                  {/* P1: bounded server window bar (loaded slice of the append-only ledger) */}
+                  {loadedWindow && (
+                    <div
+                      data-testid="audit-window-bar"
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E3D9CB] bg-white px-4 py-3 text-xs text-[#5C534B] dark:border-stone-800 dark:bg-stone-950 dark:text-stone-400"
+                    >
+                      <span>
+                        {loadedWindow.relatedOrderId ? (
+                          <>
+                            معروض: السجل الكامل للطلب{" "}
+                            <span className="font-mono font-bold text-[#171412] dark:text-stone-100" dir="ltr">
+                              {loadedWindow.relatedOrderId}
+                            </span>{" "}
+                            —{" "}
+                          </>
+                        ) : null}
+                        تم تحميل{" "}
+                        <span className="font-mono font-bold" dir="ltr">
+                          {loadedWindow.loadedCount.toLocaleString("en-US")}
+                        </span>{" "}
+                        حدثاً من أصل{" "}
+                        <span className="font-mono font-bold" dir="ltr">
+                          {workspace.liveSyncMeta.totalStoredEvents.toLocaleString("en-US")}
+                        </span>{" "}
+                        في السجل
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {loadedWindow.relatedOrderId && (
+                          <button
+                            type="button"
+                            disabled={windowBusy}
+                            onClick={() => void reloadWindow(requiredSinceIso, null)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E3D9CB] bg-white px-2.5 py-1.5 font-semibold disabled:opacity-40 dark:border-stone-700 dark:bg-stone-800"
+                            data-testid="audit-window-all-orders"
+                          >
+                            عرض سجل كل الطلبات
+                          </button>
+                        )}
+                        {loadedWindow.hasMore && (
+                          <button
+                            type="button"
+                            disabled={windowBusy}
+                            onClick={() => void loadOlderEvents()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#0E6B4E] px-3 py-1.5 font-bold text-white disabled:opacity-40"
+                            data-testid="audit-window-load-older"
+                          >
+                            <History className="h-3.5 w-3.5" />
+                            تحميل أحداث أقدم
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </section>
               </>

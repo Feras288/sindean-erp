@@ -3,6 +3,7 @@ import { getSessionSecret } from "@/lib/auth/session";
 import {
   isAutoSeedDisabled,
   isDemoToolsDisabled,
+  isLegacyMesEnabled,
   isProductionAuthEnforced,
 } from "@/lib/runtime/demo-guard";
 
@@ -26,8 +27,10 @@ export function assertProductionRuntimeConfiguration(): void {
   // 1. Require a cryptographically strong non-default session secret (>= 32 chars)
   getSessionSecret();
 
-  // 2. Require a non-default MES admin PIN (>= 6 chars)
-  getConfiguredAdminPin();
+  // 2. Require a non-default MES admin PIN (>= 6 chars) only when the legacy console is enabled
+  if (isLegacyMesEnabled()) {
+    getConfiguredAdminPin();
+  }
 
   // 3. In NODE_ENV=production, demo tools and runtime auto-seeding MUST be disabled
   if (process.env.NODE_ENV === "production") {

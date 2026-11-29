@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { CpqRoleContext } from "@/domain/cpq/types";
 import { resolveApiAuthContext } from "@/lib/auth/api-guard";
+import { resolveCommercialDataScope } from "@/lib/auth/data-scope";
 import { getOrderReviewBootstrap } from "@/lib/db/order-review-service";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,7 @@ export async function GET(request: Request) {
     const payload = await getOrderReviewBootstrap({
       draftCode,
       role: mappedRole,
+      scope: resolveCommercialDataScope(auth.actor),
     });
     return NextResponse.json(payload, { status: 200 });
   } catch (err) {

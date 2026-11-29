@@ -27,7 +27,11 @@ export interface PageAuthGuardOptions<TRole extends string> {
   internalOnly?: boolean;
   /** Optional explicit allowlist of canonical IAM roles permitted on this page in strict mode. */
   allowedRoles?: ReadonlySet<string> | readonly string[];
+  /** Only the password-change page itself may be rendered while `mustChangePassword` is set. */
+  allowPendingPasswordChange?: boolean;
 }
+
+export const PASSWORD_CHANGE_ROUTE = "/account/password";
 
 export interface PageAuthGuardResult<TRole extends string> {
   enforced: boolean;
@@ -89,6 +93,14 @@ export function resolvePageAuthDecision<TRole extends string>(
       return {
         action: "redirect",
         destination: `/login?next=${encodeURIComponent(options.currentPath)}`,
+      };
+    }
+
+    // P0-2: temporary / published credentials must be replaced before any workspace loads.
+    if (session.mustChangePassword && !options.allowPendingPasswordChange) {
+      return {
+        action: "redirect",
+        destination: `${PASSWORD_CHANGE_ROUTE}?next=${encodeURIComponent(options.currentPath)}`,
       };
     }
 

@@ -16,8 +16,8 @@ import type {
 } from "@/domain/revisions/types";
 import type { WorkflowRoleKey } from "@/domain/workflow/types";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { emitLiveBusinessNotification } from "./notifications-event-bridge";
-import { syncRevisionEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 /**
  * Screen 08 (Engineering Revisions ECM) Downstream Propagation Bridge:
@@ -73,7 +73,7 @@ export async function syncRevisionSubmittedDownstream(params: {
     }
 
     // 2. Sync to Screen 25 Workflow (opens UNRESOLVED_REVISION blocker + REVISION_REVIEW task)
-    await syncRevisionEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_REVISION_EVENT", payload: {
       orderCode: order.orderCode,
       revisionCode: revision.revisionCode,
       eventKind: "REVISION_SUBMITTED",
@@ -82,7 +82,7 @@ export async function syncRevisionSubmittedDownstream(params: {
       actorName,
       actorRole,
       actorRoleLabelAr,
-    });
+    } }]);
   } catch {
     // Non-fatal downstream bridge guard
   }
@@ -373,7 +373,7 @@ export async function syncRevisionApprovedDownstream(params: {
     }
 
     // 4. BRIDGE -> Screen 25 (`WorkflowInstance` / `WorkflowBlocker` / `WorkflowEvent`)
-    await syncRevisionEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_REVISION_EVENT", payload: {
       orderCode: order.orderCode,
       revisionCode: revision.revisionCode,
       eventKind: "REVISION_APPROVED",
@@ -387,7 +387,7 @@ export async function syncRevisionApprovedDownstream(params: {
       actorName,
       actorRole: "factory_manager",
       actorRoleLabelAr,
-    });
+    } }]);
 
     // 4b. BRIDGE -> Screen 19 (`CommsBusinessEvent` + `CommsUserNotification`)
     await emitLiveBusinessNotification({
@@ -514,7 +514,7 @@ export async function syncRevisionRejectedDownstream(params: {
       });
     }
 
-    await syncRevisionEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_REVISION_EVENT", payload: {
       orderCode: order.orderCode,
       revisionCode: revision.revisionCode,
       eventKind: "REVISION_REJECTED",
@@ -523,7 +523,7 @@ export async function syncRevisionRejectedDownstream(params: {
       actorName,
       actorRole: "factory_manager",
       actorRoleLabelAr,
-    });
+    } }]);
   } catch {
     // Non-fatal downstream bridge guard
   }

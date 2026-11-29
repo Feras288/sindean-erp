@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   Check,
   ChevronDown,
+  KeyRound,
   LogIn,
   LogOut,
   ShieldCheck,
@@ -310,6 +311,17 @@ export function SindeanHeaderIdentityRole({
                 </Link>
               )}
             </div>
+            {authUser && !authUser.isDemoSession ? (
+              <Link
+                href="/account/password"
+                onClick={() => setOpen(false)}
+                data-testid="identity-change-password-link"
+                className="mt-1.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#E3D9CB] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#171412] transition hover:border-[#0E6B4E] dark:border-[#352E28] dark:bg-[#221E1B] dark:text-stone-100"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#0E6B4E]" />
+                <span>تغيير كلمة المرور</span>
+              </Link>
+            ) : null}
           </div>
 
           {/* Interactive Role Switcher List (strictly hidden in enforced production / non-demo mode) */}

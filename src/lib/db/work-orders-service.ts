@@ -40,6 +40,7 @@ import type {
 } from "@/domain/work-orders/types";
 import { isAutoSeedDisabled } from "@/lib/runtime/demo-guard";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import {
   fetchLivePublishedGovernanceRefs,
   syncWorkOrderIssueExecutionToInventory,
@@ -47,9 +48,7 @@ import {
 } from "./inventory-work-order-bridge";
 import {
   reconcileApprovedToWorkOrderCatalog,
-  syncWorkOrderLifecycleToProductionAndMes,
 } from "./order-lifecycle-sync";
-import { syncWorkOrderEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 export class WorkOrderDomainError extends Error {
   statusCode: number;
@@ -636,14 +635,14 @@ export async function createWorkOrder(input: CreateWorkOrderInput): Promise<{
   });
 
   const createdDto = mapWorkOrderRow(createdRow);
-  await syncWorkOrderEventToWorkflow({
+  await runLifecycleJobs([{ kind: "WF_WORK_ORDER_EVENT", payload: {
     workOrder: createdDto,
     eventKind: "WO_CREATED",
     actorName: perms.actorName,
     actorRole: input.role,
     actorRoleLabelAr: perms.titleAr,
     reasonAr: `تثبيت القواعد المنشورة (${frozenRulesVersion}) والكتالوج (${frozenCatalogVersion}) دون إطلاق تلقائي للإنتاج.`,
-  });
+  } }]);
 
   const snapshot = await getWorkOrdersSnapshot();
   return {
@@ -1575,19 +1574,19 @@ export async function executeWorkOrderAction(
         });
       });
 
-      await syncWorkOrderLifecycleToProductionAndMes({
+      await runLifecycleJobs([{ kind: "LC_WORK_ORDER_PRODUCTION", payload: {
         workOrder: targetWo,
         phase: "RELEASED",
         actorName: perms.actorName,
-      });
-      await syncWorkOrderEventToWorkflow({
+      } }]);
+      await runLifecycleJobs([{ kind: "WF_WORK_ORDER_EVENT", payload: {
         workOrder: targetWo,
         eventKind: "WO_RELEASED",
         actorName: perms.actorName,
         actorRole: payload.role,
         actorRoleLabelAr: perms.titleAr,
         releasedDoorCodes: releasingCodes,
-      });
+      } }]);
 
       const snapshot = await getWorkOrdersSnapshot();
       return {
@@ -1709,7 +1708,7 @@ export async function executeWorkOrderAction(
         });
       });
 
-      await syncWorkOrderEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_WORK_ORDER_EVENT", payload: {
         workOrder: targetWo,
         eventKind: "WO_HELD",
         actorName: perms.actorName,
@@ -1718,7 +1717,7 @@ export async function executeWorkOrderAction(
         reasonAr: payload.descriptionAr.trim(),
         heldDoorCodes: affectedCodes,
         holdScope: payload.scope,
-      });
+      } }]);
 
       const snapshot = await getWorkOrdersSnapshot();
       return {
@@ -1823,14 +1822,14 @@ export async function executeWorkOrderAction(
         });
       });
 
-      await syncWorkOrderEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_WORK_ORDER_EVENT", payload: {
         workOrder: targetWo,
         eventKind: "WO_RESUMED",
         actorName: perms.actorName,
         actorRole: payload.role,
         actorRoleLabelAr: perms.titleAr,
         reasonAr: payload.resumeNoteAr.trim() || "زوال سبب الإيقاف وتأكيد الجاهزية.",
-      });
+      } }]);
 
       const snapshot = await getWorkOrdersSnapshot();
       return {
@@ -2294,19 +2293,19 @@ export async function executeWorkOrderAction(
         });
       });
 
-      await syncWorkOrderLifecycleToProductionAndMes({
+      await runLifecycleJobs([{ kind: "LC_WORK_ORDER_PRODUCTION", payload: {
         workOrder: targetWo,
         phase: "CLOSED",
         actorName: perms.actorName,
-      });
-      await syncWorkOrderEventToWorkflow({
+      } }]);
+      await runLifecycleJobs([{ kind: "WF_WORK_ORDER_EVENT", payload: {
         workOrder: targetWo,
         eventKind: "WO_CLOSED",
         actorName: perms.actorName,
         actorRole: payload.role,
         actorRoleLabelAr: perms.titleAr,
         reasonAr: payload.closureNoteAr?.trim() || null,
-      });
+      } }]);
 
       const snapshot = await getWorkOrdersSnapshot();
       return {

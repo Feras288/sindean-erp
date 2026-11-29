@@ -37,9 +37,9 @@ import {
   type StationWorkspaceResponse,
 } from "@/domain/station/types";
 import { prisma } from "./prisma";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 import { getProductionBoardWorkspace } from "./production-board-service";
 import { checkStationWorkerAccessFromDb, IamUsersServiceError } from "./users-service";
-import { syncShopFloorDoorEventToWorkflow } from "./workflow-lifecycle-bridge";
 
 export class StationServiceError extends Error {
   statusCode: number;
@@ -932,7 +932,7 @@ export async function executeStationAction(
         },
       });
       updatedDoor.version = nextVersion;
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "STATION_STARTED",
@@ -941,7 +941,7 @@ export async function executeStationAction(
         actorRole: payload.role === "production_manager" ? "production_manager" : "station_worker",
         actorRoleLabelAr: payload.role === "production_manager" ? "مدير الإنتاج" : "عامل المحطة",
         noteAr: `بدء ${isReworkOp ? "إعادة العمل" : "التشغيل"} للباب ${door.doorCode} في ${profile.stationNameAr}.`,
-      });
+      } }]);
 
       const workspace = await getStationWorkspace({
         stationCode: payload.stationCode,
@@ -1073,7 +1073,7 @@ export async function executeStationAction(
         },
       });
       updatedDoor.version = nextVersion;
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "STATION_STOPPED",
@@ -1082,7 +1082,7 @@ export async function executeStationAction(
         actorRole: payload.role === "production_manager" ? "production_manager" : "station_worker",
         actorRoleLabelAr: payload.role === "production_manager" ? "مدير الإنتاج" : "عامل المحطة",
         noteAr: `توقف الباب ${door.doorCode} في ${profile.stationNameAr}: ${reasonText}`,
-      });
+      } }]);
 
       const workspace = await getStationWorkspace({
         stationCode: payload.stationCode,
@@ -1245,7 +1245,7 @@ export async function executeStationAction(
         },
       });
       updatedDoor.version = nextVersion;
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "STATION_RESUMED",
@@ -1254,7 +1254,7 @@ export async function executeStationAction(
         actorRole: payload.role === "production_manager" ? "production_manager" : "station_worker",
         actorRoleLabelAr: payload.role === "production_manager" ? "مدير الإنتاج" : "عامل المحطة",
         noteAr: `استئناف تشغيل الباب ${door.doorCode} في ${profile.stationNameAr}: ${resolutionNote}`,
-      });
+      } }]);
 
       const workspace = await getStationWorkspace({
         stationCode: payload.stationCode,
@@ -1421,7 +1421,7 @@ export async function executeStationAction(
         },
       });
       updatedDoor.version = nextVersion;
-      await syncShopFloorDoorEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_SHOP_FLOOR_DOOR_EVENT", payload: {
         orderCode: door.orderCode,
         doorCode: door.doorCode,
         eventKind: "STATION_COMPLETED",
@@ -1430,7 +1430,7 @@ export async function executeStationAction(
         actorRole: payload.role === "production_manager" ? "production_manager" : "station_worker",
         actorRoleLabelAr: payload.role === "production_manager" ? "مدير الإنتاج" : "عامل المحطة",
         noteAr: `إكمال ${profile.stationNameAr} للباب ${door.doorCode} ← ${nextDestinationAr}.`,
-      });
+      } }]);
 
       const workspace = await getStationWorkspace({
         stationCode: payload.stationCode,

@@ -237,6 +237,23 @@ export async function resolveApiAuthContext<TRole extends string = string>(
     };
   }
 
+  // P0-2: accounts holding a temporary / published credential must change it before
+  // touching ANY business API (only /api/auth/* endpoints remain reachable).
+  if (enforced && session?.mustChangePassword) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: "يجب تغيير كلمة المرور المؤقتة قبل متابعة استخدام المنصة.",
+          code: "PASSWORD_CHANGE_REQUIRED",
+          redirectTo: "/account/password",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
   const isExternalSession = Boolean(session && EXTERNAL_ROLES.has(session.role));
 
   // Hard anti-escalation guard: a real external user can NEVER escalate into an internal role

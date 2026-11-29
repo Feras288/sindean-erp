@@ -627,9 +627,27 @@ export function WorkflowWorkspaceClient({
               description="تابع انتقال الطلبات بين الأقسام، واعرف المهام المعلقة والموانع والمسؤوليات والإجراءات المطلوبة."
               notice={`«${WORKFLOW_PHILOSOPHY_AR}» — ${WORKFLOW_GOVERNANCE_NOTICE_AR}`}
               badges={
-                <SindeanStatusBadge tone="emerald">
-                  {perms.titleAr}: {perms.defaultActorName}
-                </SindeanStatusBadge>
+                <>
+                  <SindeanStatusBadge tone="emerald">
+                    {perms.titleAr}: {perms.defaultActorName}
+                  </SindeanStatusBadge>
+                  {workspace.historyWindow &&
+                  workspace.historyWindow.archivedClosedInstances > 0 ? (
+                    <span data-testid="workflow-archived-badge">
+                      <SindeanStatusBadge tone="neutral">
+                        أُرشف{" "}
+                        <span className="font-mono" dir="ltr">
+                          {workspace.historyWindow.archivedClosedInstances}
+                        </span>{" "}
+                        طلباً مغلقاً منذ أكثر من{" "}
+                        <span className="font-mono" dir="ltr">
+                          {workspace.historyWindow.terminalRetentionDays}
+                        </span>{" "}
+                        يوماً (متاح في سجل التدقيق والتقارير)
+                      </SindeanStatusBadge>
+                    </span>
+                  ) : null}
+                </>
               }
               actions={
                 perms.canViewControlCenter ? (

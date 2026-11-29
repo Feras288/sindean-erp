@@ -3,7 +3,7 @@ import type { MaterialIssueLine } from "@/domain/work-orders/types";
 import { getPublishedCatalogForConsumers } from "./catalog-studio-service";
 import { getPublishedRulesForConsumers } from "./rules-studio-service";
 import { prisma } from "./prisma";
-import { syncInventoryEventToWorkflow } from "./workflow-lifecycle-bridge";
+import { runLifecycleJobs } from "./lifecycle-outbox";
 
 /**
  * Bidirectional Consistency Bridge:
@@ -123,7 +123,7 @@ export async function syncInventoryBalanceToWorkOrderStock(params: {
       }
     }
 
-    await syncInventoryEventToWorkflow({
+    await runLifecycleJobs([{ kind: "WF_INVENTORY_EVENT", payload: {
       orderCode: params.orderCode ?? null,
       materialCode: woCode ?? params.materialId,
       materialNameAr: params.materialNameAr,
@@ -132,7 +132,7 @@ export async function syncInventoryBalanceToWorkOrderStock(params: {
       actorName: params.actorName,
       actorRoleLabelAr: params.actorRoleLabelAr,
       noteAr: params.noteAr,
-    });
+    } }]);
   } catch {
     // Non-fatal cross-screen bridge guard
   }
@@ -274,7 +274,7 @@ export async function syncWorkOrderIssueExecutionToInventory(params: {
         },
       });
 
-      await syncInventoryEventToWorkflow({
+      await runLifecycleJobs([{ kind: "WF_INVENTORY_EVENT", payload: {
         orderCode: params.commercialOrderCode,
         materialCode: line.materialCode,
         materialNameAr: line.materialNameAr,
@@ -283,7 +283,7 @@ export async function syncWorkOrderIssueExecutionToInventory(params: {
         actorName: params.actorName,
         actorRoleLabelAr: params.actorRoleLabelAr,
         noteAr: `صرف فعلي (${deductQty} ${item.unit}) بموجب ${params.issueNumber}.`,
-      });
+      } }]);
     }
 
     // Mark mirrored InventoryIssueOrder items as fully issued if present (status is derived in Screen 14!)

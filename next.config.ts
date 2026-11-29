@@ -14,6 +14,9 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // P0-7: self-contained server bundle for the production Docker image
+  // (`NEXT_OUTPUT_STANDALONE=1 pnpm build`). Local `pnpm start` keeps the default output.
+  output: process.env.NEXT_OUTPUT_STANDALONE === "1" ? "standalone" : undefined,
   images: {
     formats: ["image/avif", "image/webp"],
   },

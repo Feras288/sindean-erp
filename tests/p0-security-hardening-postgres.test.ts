@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { POST as demoLoginPost } from "@/app/api/auth/demo-login/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
+import { POST as changePasswordPost } from "@/app/api/auth/change-password/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { GET as meGet } from "@/app/api/auth/me/route";
 import { POST as dashboardActionPost } from "@/app/api/dashboard/actions/route";
@@ -62,6 +63,25 @@ describe("SINDEAN P0 Production Security Hardening — Auth, Unified IAM, Revoca
     }
   }
 
+  /** P0-2 (Wave 3): replace the one-time credential like a real first sign-in; returns the new cookie. */
+  async function completeMandatoryPasswordChange(
+    tempCookiePair: string,
+    tempPassword: string
+  ): Promise<string> {
+    const res = await changePasswordPost(
+      new Request("http://localhost:3000/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: tempCookiePair },
+        body: JSON.stringify({
+          currentPassword: tempPassword,
+          newPassword: `Hardening-${Math.floor(100000 + Math.random() * 899999)}-Door`,
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+  }
+
   afterEach(() => {
     restoreEnv();
   });
@@ -76,12 +96,22 @@ describe("SINDEAN P0 Production Security Hardening — Auth, Unified IAM, Revoca
     if (createdTestPhones.length > 0) {
       await prisma.loginThrottle.deleteMany({
         where: {
-          OR: createdTestPhones.map((p) => ({ key: { startsWith: p } })),
+          OR: createdTestPhones.map((p) => ({ key: { contains: p } })),
         },
       });
       await prisma.authAuditLog.deleteMany({
         where: { identifier: { in: createdTestPhones } },
       });
+      // Unified login identities materialized by the mandatory password change (Wave 3)
+      const materialized = await prisma.user.findMany({
+        where: { phone: { in: createdTestPhones } },
+        select: { id: true },
+      });
+      const ids = materialized.map((u) => u.id);
+      if (ids.length > 0) {
+        await prisma.authAuditLog.deleteMany({ where: { userId: { in: ids } } });
+        await prisma.user.deleteMany({ where: { id: { in: ids } } });
+      }
     }
     await prisma.$disconnect();
   });
@@ -304,8 +334,21 @@ describe("SINDEAN P0 Production Security Hardening — Auth, Unified IAM, Revoca
     expect(loginJson.user.role).toBe("finance_officer");
     expect(loginJson.destination.route).toBe("/payments");
 
-    const cookiePair = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
-    expect(cookiePair).toContain(`${PLATFORM_SESSION_COOKIE}=`);
+    const tempCookiePair = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    expect(tempCookiePair).toContain(`${PLATFORM_SESSION_COOKIE}=`);
+
+    // P0-2 (Wave 3): a one-time temporary credential cannot reach business APIs until changed
+    const blockedBeforeChange = await paymentsGet(
+      new Request("http://localhost:3000/api/payments", {
+        headers: { cookie: tempCookiePair },
+      })
+    );
+    expect(blockedBeforeChange.status).toBe(403);
+    expect((await blockedBeforeChange.json()).code).toBe("PASSWORD_CHANGE_REQUIRED");
+    const cookiePair = await completeMandatoryPasswordChange(
+      tempCookiePair,
+      created.oneTimeTempPassword!
+    );
 
     // 5c. Attempt ?role=factory_manager spoofing as finance_officer -> server strictly ignores ?role= and enforces finance_officer!
     const spoofUsersRes = await usersGet(
@@ -401,7 +444,10 @@ describe("SINDEAN P0 Production Security Hardening — Auth, Unified IAM, Revoca
       })
     );
     expect(repLoginRes.status).toBe(200);
-    const repCookie = (repLoginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const repCookie = await completeMandatoryPasswordChange(
+      (repLoginRes.headers.get("set-cookie") ?? "").split(";")[0]!,
+      createdRep.oneTimeTempPassword!
+    );
 
     const repPayRes = await paymentsGet(
       new Request("http://localhost:3000/api/payments?role=finance_officer", {

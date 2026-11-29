@@ -33,6 +33,7 @@ const PUBLIC_PAGE_PREFIXES = ["/products/"];
 
 const PUBLIC_API_EXACT = new Set([
   "/api/health",
+  "/api/health/ready",
   "/api/catalog",
   "/api/pricing/quote",
   "/api/rfq",
@@ -53,6 +54,7 @@ const PUBLIC_API_PREFIXES = [
 ];
 
 const EXTERNAL_ALLOWED_PAGES = [
+  "/account",
   "/portal",
   "/configurator",
   "/order-review",
