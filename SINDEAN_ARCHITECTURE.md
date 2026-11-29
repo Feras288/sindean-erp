@@ -2,7 +2,7 @@
 
 > **Last Updated:** 2026-11-28 · **Completed Screens:** `01`–`25` (+ `16-catalog`, `24-settings`), plus Public Storefront  
 > **Stack:** Next.js 15 (App Router) · React 19 · TypeScript 5.8 · Tailwind CSS v4 · Prisma 6.10.1 (`prisma/migrations`) · PostgreSQL 16 (`127.0.0.1:5439/sindean_erp` + isolated `sindean_erp_test`) · Vitest 3.2  
-> **Test Baseline (2026-11-29, after Wave 3 P0 remediation):** `101` test files · `418/418` Vitest tests (isolated `sindean_erp_test`) · `pnpm lint` 0 · `pnpm typecheck` 0 · `pnpm build` clean · live browser QA 54 page loads × (1440/1024/390) with 0 overflow / 0 console errors / 0 HTTP ≥ 400. Prisma migrations: `0001`–`0003`. (Playwright `pnpm test:e2e` still logs in with `SINDEAN_DEMO_PASSWORD` — set it after running `pnpm auth:rotate-seeded --apply`.)
+> **Test Baseline (2026-11-29, after Wave 4 P1 integrity):** `102` test files · `424/424` Vitest tests (isolated `sindean_erp_test`) · `pnpm lint` 0 · `pnpm typecheck` 0 · `pnpm build` clean · live browser QA 54 page loads × (1440/1024/390) with 0 overflow / 0 console errors / 0 HTTP ≥ 400. Prisma migrations: `0001`–`0004`. (Playwright `pnpm test:e2e` still logs in with `SINDEAN_DEMO_PASSWORD` — set it after running `pnpm auth:rotate-seeded --apply`.)
 
 ---
 
@@ -114,6 +114,10 @@ Every screen participates in a real PostgreSQL-backed lifecycle flow — NO dead
    - **P0-6 Brute force (`src/lib/security/{client-ip,auth-throttle}.ts`):** `X-Forwarded-For` trusted only via `SINDEAN_TRUSTED_PROXY_HOPS`; per-account + per-trusted-IP exponential backoff (30s → 15min, decays after 24h); async scrypt; legacy `/admin/mes` shared-PIN console disabled in enforced production unless `SINDEAN_ENABLE_LEGACY_MES=true`, PIN globally throttled.
    - **P0-7 Delivery pipeline:** git repository, `Dockerfile` (standalone runner + `migrator` target, non-root, healthcheck), `.github/workflows/ci.yml` (Postgres service, migrate + seed, lint, typecheck, test, drift check, build, audit, docker build), `/api/health/ready` readiness probe (`503` when DB/migrations unavailable).
    - Regression suite: `tests/p0-wave3-remediation-postgres.test.ts`.
+   - **P1 Wave 4 (migration `0004_p1_sync_outbox_and_permit_history`, suite `tests/p1-wave4-integrity-postgres.test.ts`):**
+     - **Transactional Outbox (`src/lib/db/sync-outbox.ts`, `PlatformSyncOutbox`):** every Screen 15 mutation (`RECORD_PAYMENT`, `CONFIRM_PAYMENT`, `REJECT_PAYMENT`, `CANCEL_PENDING_PAYMENT`, `CREATE_PAYMENT_ADJUSTMENT`, `APPLY_REVISION_PRICE_ADJUSTMENT`) enqueues its cross-screen projection jobs (`FINANCE_ORDER_FINANCIALS`, `FINANCE_PORTAL_DECISION`, `FINANCE_PORTAL_REVISION_TOTAL`) inside the SAME transaction, dispatches them right after commit, and retries failures with exponential backoff (`FOR UPDATE SKIP LOCKED`, max 6 attempts → `FAILED`). Handlers are strict + idempotent (job-id-deduped audit entries). `getPaymentsWorkspace` self-heals due jobs; `/api/health/ready` reports `syncOutbox.{pending,failed}`.
+     - **Allocation scope:** multi-order payment allocations must target orders of the SAME billing party (`409 ALLOCATION_PAYER_MISMATCH`) and stay inside the sales rep's scope (`403 OUT_OF_SALES_REP_SCOPE`).
+     - **Delivery permit history:** `DeliveryPermitRecord.orderCode` is no longer globally unique; the partial unique index `DeliveryPermitRecord_active_orderCode_key` (`WHERE status <> 'CANCELLED'`) allows one active permit per order while CANCELLED permits are preserved (no more `deleteMany`); concurrent issuance returns `409 PERMIT_ALREADY_EXISTS`.
 
 12. **Cross-Screen Deep Links:**
    - Documents helper: `buildDocumentsCenterUrl({ orderId, doc, spec, role })` in `src/domain/documents/config.ts`.

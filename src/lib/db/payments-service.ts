@@ -57,6 +57,12 @@ import {
   syncFinanceRevisionTotalToPortal,
 } from "./portal-finance-orders-bridge";
 import { syncPaymentEventToWorkflow } from "./workflow-lifecycle-bridge";
+import {
+  drainSyncOutbox,
+  enqueueSyncJob,
+  registerSyncHandler,
+  reviveDates,
+} from "./sync-outbox";
 
 export class PaymentsServiceError extends Error {
   statusCode: number;
@@ -522,7 +528,10 @@ async function syncOrderFinancialsToPlatformScreens(params: {
   actorRoleAr: string;
   eventTitleAr: string;
   eventDescAr: string;
-}): Promise<void> {
+}, options: { throwOnError?: boolean; jobId?: string } = {}): Promise<void> {
+  // Outbox dispatch (P1) must see failures to retry; legacy direct callers stay soft.
+  const soft = <T,>(p: Promise<T>): Promise<T | undefined> =>
+    options.throwOnError ? p : p.catch(() => undefined);
   try {
     const [orderRow, payRows, allocRows, adjRows, configRow] = await Promise.all([
       prisma.financeOrderAccount.findUnique({ where: { orderCode: params.orderCode } }),
@@ -558,8 +567,8 @@ async function syncOrderFinancialsToPlatformScreens(params: {
     if (!orderFin) return;
 
     // 1. Sync Screen 05 ManagedOrder totals
-    await prisma.managedOrder
-      .updateMany({
+    await soft(
+      prisma.managedOrder.updateMany({
         where: { orderCode: params.orderCode },
         data: {
           confirmedPaymentsHalala: orderFin.netConfirmedPaidMinor,
@@ -570,17 +579,17 @@ async function syncOrderFinancialsToPlatformScreens(params: {
           lastActivityActor: params.actorName,
         },
       })
-      .catch(() => undefined);
+    );
 
     // 2. Sync Screen 24 WorkOrderCatalogOrder unpaid balance
-    await prisma.workOrderCatalogOrder
-      .updateMany({
+    await soft(
+      prisma.workOrderCatalogOrder.updateMany({
         where: { orderCode: params.orderCode },
         data: {
           unpaidBalanceHalala: orderFin.unpaidBalanceMinor,
         },
       })
-      .catch(() => undefined);
+    );
 
     // 3. Sync Screen 06 / 09 OrderDetailRecord paymentsJson & auditEventsJson
     const detailRec = await prisma.orderDetailRecord.findUnique({
@@ -618,8 +627,11 @@ async function syncOrderFinancialsToPlatformScreens(params: {
       const prevAudit = Array.isArray(detailRec.auditEventsJson)
         ? (detailRec.auditEventsJson as unknown as Order360AuditEvent[])
         : [];
+      // Idempotent under outbox retries: one audit entry per job id.
+      const auditEventId = options.jobId ? `AUD-FIN-${options.jobId}` : makeCode("AUD-FIN");
+      const alreadyAudited = prevAudit.some((e) => e.eventId === auditEventId);
       const newAudit: Order360AuditEvent = {
-        eventId: makeCode("AUD-FIN"),
+        eventId: auditEventId,
         category: "payment",
         titleAr: params.eventTitleAr,
         descriptionAr: params.eventDescAr,
@@ -631,15 +643,17 @@ async function syncOrderFinancialsToPlatformScreens(params: {
         afterValueAr: `مؤكد: ${formatSarMinor(orderFin.netConfirmedPaidMinor)} · متبقي: ${formatSarMinor(orderFin.unpaidBalanceMinor)}`,
       };
 
-      await prisma.orderDetailRecord
-        .update({
+      await soft(
+        prisma.orderDetailRecord.update({
           where: { orderCode: params.orderCode },
           data: {
             paymentsJson: mapped360Payments as unknown as Prisma.InputJsonValue,
-            auditEventsJson: [newAudit, ...prevAudit.slice(0, 40)] as unknown as Prisma.InputJsonValue,
+            auditEventsJson: (alreadyAudited
+              ? prevAudit
+              : [newAudit, ...prevAudit.slice(0, 40)]) as unknown as Prisma.InputJsonValue,
           },
         })
-        .catch(() => undefined);
+      );
     }
 
     // 4. Sync Screen 02 Executive Dashboard Activity Log
@@ -681,7 +695,7 @@ async function syncOrderFinancialsToPlatformScreens(params: {
 
     if (wfEventKind === "PAYMENT_CONFIRMED" || wfEventKind === "PAYMENT_REJECTED") {
       await emitLiveBusinessNotification({
-        dedupeSlug: `fin_${wfEventKind.toLowerCase()}_${params.orderCode}_${Date.now()}`,
+        dedupeSlug: `fin_${wfEventKind.toLowerCase()}_${params.orderCode}_${options.jobId ?? Date.now()}`,
         eventType:
           wfEventKind === "PAYMENT_REJECTED"
             ? "payment.rejected"
@@ -709,10 +723,41 @@ async function syncOrderFinancialsToPlatformScreens(params: {
         ],
       });
     }
-  } catch {
-    // Non-fatal soft sync across modules
+  } catch (err) {
+    if (options.throwOnError) throw err;
   }
 }
+
+// ---------------------------------------------------------------------------
+// P1 Transactional Outbox handlers (strict: failures are retried, never swallowed)
+// ---------------------------------------------------------------------------
+type OrderFinancialsSyncPayload = Parameters<typeof syncOrderFinancialsToPlatformScreens>[0];
+type PortalDecisionSyncPayload = Parameters<typeof syncFinancePaymentDecisionToPortal>[0];
+type PortalRevisionSyncPayload = Parameters<typeof syncFinanceRevisionTotalToPortal>[0];
+
+registerSyncHandler("FINANCE_ORDER_FINANCIALS", async (payload, jobId) => {
+  await syncOrderFinancialsToPlatformScreens(payload as OrderFinancialsSyncPayload, {
+    throwOnError: true,
+    jobId,
+  });
+});
+
+registerSyncHandler("FINANCE_PORTAL_DECISION", async (payload) => {
+  await syncFinancePaymentDecisionToPortal(
+    reviveDates<PortalDecisionSyncPayload & Record<string, unknown>>(payload, [
+      "paidAt",
+      "confirmedAt",
+      "rejectedAt",
+    ]),
+    { throwOnError: true }
+  );
+});
+
+registerSyncHandler("FINANCE_PORTAL_REVISION_TOTAL", async (payload) => {
+  await syncFinanceRevisionTotalToPortal(payload as PortalRevisionSyncPayload, {
+    throwOnError: true,
+  });
+});
 
 export interface PaymentsActorScope {
   salesRepId?: string | null;
@@ -725,6 +770,16 @@ export async function getPaymentsWorkspace(
 ): Promise<PaymentsWorkspaceResponse> {
   await ensurePaymentsSeeded();
   await reconcileLiveSubmissionsToPayments();
+  // P1: self-heal — retry any due projection jobs left pending by an earlier failure.
+  await drainSyncOutbox({ limit: 20 }).catch((err: unknown) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "sync_outbox_drain_failed",
+        error: err instanceof Error ? err.message.slice(0, 300) : String(err),
+      })
+    );
+  });
 
   const perms = PAYMENTS_ROLES[role] ?? PAYMENTS_ROLES.finance_officer;
   const effectiveSalesRepId = actorScope?.salesRepId?.trim() || ACTIVE_SALES_REP_ID;
@@ -970,6 +1025,21 @@ export async function executePaymentsAction(
               404
             );
           }
+          // P1: money paid by one billing party can never settle another party's debt.
+          if (exists.billingPartyId !== order.billingPartyId) {
+            throw new PaymentsServiceError(
+              `لا يمكن تخصيص دفعة الجهة (${order.billingPartyId}) على الطلب ${a.orderCode} التابع لجهة فوترة أخرى.`,
+              409,
+              "ALLOCATION_PAYER_MISMATCH"
+            );
+          }
+          if (perms.isSalesRepScoped && exists.salesRepId !== effectiveSalesRepId) {
+            throw new PaymentsServiceError(
+              `الطلب المخصص ${a.orderCode} خارج نطاق صلاحياتك كمندوب مبيعات.`,
+              403,
+              "OUT_OF_SALES_REP_SCOPE"
+            );
+          }
         }
       }
 
@@ -1015,6 +1085,7 @@ export async function executePaymentsAction(
           ? (payload.receiptMetadata as unknown as Prisma.InputJsonValue)
           : Prisma.JsonNull;
 
+      const syncJobIds: string[] = [];
       await prisma.$transaction(async (tx) => {
         await tx.financePaymentRecord.create({
           data: {
@@ -1104,31 +1175,35 @@ export async function executePaymentsAction(
             },
           });
         }
+
+        // P1 outbox: projections are committed atomically with the payment itself.
+        syncJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+            orderCode: order.orderCode,
+            actorName: perms.actorName,
+            actorRoleAr: perms.titleAr,
+            eventTitleAr: `تسجيل دفعة ${paymentId} (${initialStatus === "CONFIRMED" ? "مؤكدة" : "بانتظار التأكيد"})`,
+            eventDescAr: `قيمة ${formatSarMinor(payload.amountMinor)} عبر ${PAYMENT_METHOD_META[method].labelAr}.`,
+          }),
+          await enqueueSyncJob(tx, "FINANCE_PORTAL_DECISION", {
+            financePaymentId: paymentId,
+            orderCode: order.orderCode,
+            payerPartyId: order.billingPartyId,
+            payerName: billingParty?.displayName ?? order.customerName,
+            amountMinor: payload.amountMinor,
+            method,
+            reference,
+            paidAt,
+            decision: initialStatus === "CONFIRMED" ? "CONFIRMED" : "RECORDED_PENDING",
+            confirmationReference:
+              initialStatus === "CONFIRMED" ? `AUTO-CASH-${paymentId}` : null,
+            confirmedAt: initialStatus === "CONFIRMED" ? now : null,
+            notesAr: payload.notesAr?.trim() || null,
+          })
+        );
       });
 
-      await syncOrderFinancialsToPlatformScreens({
-        orderCode: order.orderCode,
-        actorName: perms.actorName,
-        actorRoleAr: perms.titleAr,
-        eventTitleAr: `تسجيل دفعة ${paymentId} (${initialStatus === "CONFIRMED" ? "مؤكدة" : "بانتظار التأكيد"})`,
-        eventDescAr: `قيمة ${formatSarMinor(payload.amountMinor)} عبر ${PAYMENT_METHOD_META[method].labelAr}.`,
-      });
-
-      await syncFinancePaymentDecisionToPortal({
-        financePaymentId: paymentId,
-        orderCode: order.orderCode,
-        payerPartyId: order.billingPartyId,
-        payerName: billingParty?.displayName ?? order.customerName,
-        amountMinor: payload.amountMinor,
-        method,
-        reference,
-        paidAt,
-        decision: initialStatus === "CONFIRMED" ? "CONFIRMED" : "RECORDED_PENDING",
-        confirmationReference:
-          initialStatus === "CONFIRMED" ? `AUTO-CASH-${paymentId}` : null,
-        confirmedAt: initialStatus === "CONFIRMED" ? now : null,
-        notesAr: payload.notesAr?.trim() || null,
-      });
+      await drainSyncOutbox({ ids: syncJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       return {
@@ -1208,6 +1283,7 @@ export async function executePaymentsAction(
         payload.confirmationReference?.trim() || `FIN-CONF-${Date.now().toString().slice(-6)}`;
 
       // Atomic conditional updateMany prevents race-condition double confirmation!
+      const confirmJobIds: string[] = [];
       const updated = await prisma.$transaction(async (tx) => {
         const res = await tx.financePaymentRecord.updateMany({
           where: {
@@ -1269,6 +1345,30 @@ export async function executePaymentsAction(
           },
         });
 
+        // P1 outbox: projections are committed atomically with the confirmation itself.
+        confirmJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+            orderCode: existing.orderCode,
+            actorName: perms.actorName,
+            actorRoleAr: perms.titleAr,
+            eventTitleAr: `تأكيد استلام الدفعة ${existing.paymentId}`,
+            eventDescAr: `أكد ${perms.actorName} استلام ${formatSarMinor(existing.amountMinor)} لصالح الطلب ${existing.orderCode} (مرجع ${confRef}).`,
+          }),
+          await enqueueSyncJob(tx, "FINANCE_PORTAL_DECISION", {
+            financePaymentId: existing.paymentId,
+            orderCode: existing.orderCode,
+            payerPartyId: existing.payerPartyId,
+            payerName: existing.payerName,
+            amountMinor: existing.amountMinor,
+            method: existing.method,
+            reference: existing.reference,
+            paidAt: existing.paidAt,
+            decision: "CONFIRMED",
+            confirmationReference: confRef,
+            confirmedAt: now,
+          })
+        );
+
         return true;
       });
 
@@ -1280,27 +1380,7 @@ export async function executePaymentsAction(
         );
       }
 
-      await syncOrderFinancialsToPlatformScreens({
-        orderCode: existing.orderCode,
-        actorName: perms.actorName,
-        actorRoleAr: perms.titleAr,
-        eventTitleAr: `تأكيد استلام الدفعة ${existing.paymentId}`,
-        eventDescAr: `أكد ${perms.actorName} استلام ${formatSarMinor(existing.amountMinor)} لصالح الطلب ${existing.orderCode} (مرجع ${confRef}).`,
-      });
-
-      await syncFinancePaymentDecisionToPortal({
-        financePaymentId: existing.paymentId,
-        orderCode: existing.orderCode,
-        payerPartyId: existing.payerPartyId,
-        payerName: existing.payerName,
-        amountMinor: existing.amountMinor,
-        method: existing.method,
-        reference: existing.reference,
-        paidAt: existing.paidAt,
-        decision: "CONFIRMED",
-        confirmationReference: confRef,
-        confirmedAt: now,
-      });
+      await drainSyncOutbox({ ids: confirmJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       const model = computePaymentsModel({
@@ -1390,6 +1470,7 @@ export async function executePaymentsAction(
           : reasonMeta.labelAr;
 
       const now = new Date();
+      const syncJobIds: string[] = [];
       await prisma.$transaction(async (tx) => {
         await tx.financePaymentRecord.update({
           where: { paymentId: existing.paymentId },
@@ -1424,29 +1505,32 @@ export async function executePaymentsAction(
             source: "LIVE",
           },
         });
+
+        syncJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+            orderCode: existing.orderCode,
+            actorName: perms.actorName,
+            actorRoleAr: perms.titleAr,
+            eventTitleAr: `رفض الدفعة المعلقة ${existing.paymentId}`,
+            eventDescAr: `تم رفض الدفعة المعلقة (${formatSarMinor(existing.amountMinor)}) للسبب: ${finalReasonAr} — دون التأثير على حالة الطلب التجاري.`,
+          }),
+          await enqueueSyncJob(tx, "FINANCE_PORTAL_DECISION", {
+            financePaymentId: existing.paymentId,
+            orderCode: existing.orderCode,
+            payerPartyId: existing.payerPartyId,
+            payerName: existing.payerName,
+            amountMinor: existing.amountMinor,
+            method: existing.method,
+            reference: existing.reference,
+            paidAt: existing.paidAt,
+            decision: "REJECTED",
+            rejectedAt: now,
+            rejectionReasonAr: finalReasonAr,
+          })
+        );
       });
 
-      await syncOrderFinancialsToPlatformScreens({
-        orderCode: existing.orderCode,
-        actorName: perms.actorName,
-        actorRoleAr: perms.titleAr,
-        eventTitleAr: `رفض الدفعة المعلقة ${existing.paymentId}`,
-        eventDescAr: `تم رفض الدفعة المعلقة (${formatSarMinor(existing.amountMinor)}) للسبب: ${finalReasonAr} — دون التأثير على حالة الطلب التجاري.`,
-      });
-
-      await syncFinancePaymentDecisionToPortal({
-        financePaymentId: existing.paymentId,
-        orderCode: existing.orderCode,
-        payerPartyId: existing.payerPartyId,
-        payerName: existing.payerName,
-        amountMinor: existing.amountMinor,
-        method: existing.method,
-        reference: existing.reference,
-        paidAt: existing.paidAt,
-        decision: "REJECTED",
-        rejectedAt: now,
-        rejectionReasonAr: finalReasonAr,
-      });
+      await drainSyncOutbox({ ids: syncJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       return {
@@ -1488,6 +1572,7 @@ export async function executePaymentsAction(
       }
 
       const now = new Date();
+      const syncJobIds: string[] = [];
       await prisma.$transaction(async (tx) => {
         await tx.financePaymentRecord.update({
           where: { paymentId: existing.paymentId },
@@ -1513,21 +1598,25 @@ export async function executePaymentsAction(
             source: "LIVE",
           },
         });
+
+        syncJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_PORTAL_DECISION", {
+            financePaymentId: existing.paymentId,
+            orderCode: existing.orderCode,
+            payerPartyId: existing.payerPartyId,
+            payerName: existing.payerName,
+            amountMinor: existing.amountMinor,
+            method: existing.method,
+            reference: existing.reference,
+            paidAt: existing.paidAt,
+            decision: "CANCELLED",
+            rejectedAt: now,
+            rejectionReasonAr: payload.reasonAr.trim(),
+          })
+        );
       });
 
-      await syncFinancePaymentDecisionToPortal({
-        financePaymentId: existing.paymentId,
-        orderCode: existing.orderCode,
-        payerPartyId: existing.payerPartyId,
-        payerName: existing.payerName,
-        amountMinor: existing.amountMinor,
-        method: existing.method,
-        reference: existing.reference,
-        paidAt: existing.paidAt,
-        decision: "CANCELLED",
-        rejectedAt: now,
-        rejectionReasonAr: payload.reasonAr.trim(),
-      });
+      await drainSyncOutbox({ ids: syncJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       return {
@@ -1609,6 +1698,7 @@ export async function executePaymentsAction(
       }
 
       const adjId = makeCode("ADJ-2026");
+      const syncJobIds: string[] = [];
       await prisma.$transaction(async (tx) => {
         await tx.financePaymentAdjustment.create({
           data: {
@@ -1669,24 +1759,30 @@ export async function executePaymentsAction(
             source: "LIVE",
           },
         });
+
+        syncJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+            orderCode: original.orderCode,
+            actorName: perms.actorName,
+            actorRoleAr: perms.titleAr,
+            eventTitleAr: `تصحيح مالي موثق (${adjId}) على الدفعة ${original.paymentId}`,
+            eventDescAr: `الأثر المالي: ${formatSarMinor(-payload.amountMinor)} — السبب: ${payload.reasonAr.trim()} (مع حفظ سجل الدفعة الأصلية).`,
+          })
+        );
+        if (targetOrder) {
+          syncJobIds.push(
+            await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+              orderCode: targetOrder.orderCode,
+              actorName: perms.actorName,
+              actorRoleAr: perms.titleAr,
+              eventTitleAr: `إعادة تخصيص دفعة (+${formatSarMinor(payload.amountMinor)}) للطلب ${targetOrder.orderCode}`,
+              eventDescAr: `من الدفعة المؤكدة ${original.paymentId} (${original.orderCode}).`,
+            })
+          );
+        }
       });
 
-      await syncOrderFinancialsToPlatformScreens({
-        orderCode: original.orderCode,
-        actorName: perms.actorName,
-        actorRoleAr: perms.titleAr,
-        eventTitleAr: `تصحيح مالي موثق (${adjId}) على الدفعة ${original.paymentId}`,
-        eventDescAr: `الأثر المالي: ${formatSarMinor(-payload.amountMinor)} — السبب: ${payload.reasonAr.trim()} (مع حفظ سجل الدفعة الأصلية).`,
-      });
-      if (targetOrder) {
-        await syncOrderFinancialsToPlatformScreens({
-          orderCode: targetOrder.orderCode,
-          actorName: perms.actorName,
-          actorRoleAr: perms.titleAr,
-          eventTitleAr: `إعادة تخصيص دفعة (+${formatSarMinor(payload.amountMinor)}) للطلب ${targetOrder.orderCode}`,
-          eventDescAr: `من الدفعة المؤكدة ${original.paymentId} (${original.orderCode}).`,
-        });
-      }
+      await drainSyncOutbox({ ids: syncJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       return {
@@ -1871,6 +1967,7 @@ export async function executePaymentsAction(
           : item
       );
 
+      const syncJobIds: string[] = [];
       await prisma.$transaction(async (tx) => {
         await tx.financeOrderAccount.update({
           where: { orderCode: order.orderCode },
@@ -1902,21 +1999,24 @@ export async function executePaymentsAction(
             source: "LIVE",
           },
         });
+
+        syncJobIds.push(
+          await enqueueSyncJob(tx, "FINANCE_ORDER_FINANCIALS", {
+            orderCode: order.orderCode,
+            actorName: perms.actorName,
+            actorRoleAr: perms.titleAr,
+            eventTitleAr: `تحديث إجمالي الطلب ${order.orderCode} وفق المراجعة ${newRevEntry.revisionCode}`,
+            eventDescAr: `الإجمالي المعتمد الجديد: ${formatSarMinor(nextApprovedTotal)} (فارق ${formatSarMinor(payload.deltaMinor)}).`,
+          }),
+          await enqueueSyncJob(tx, "FINANCE_PORTAL_REVISION_TOTAL", {
+            orderCode: order.orderCode,
+            nextApprovedTotalMinor: nextApprovedTotal,
+            revisionCode: newRevEntry.revisionCode,
+          })
+        );
       });
 
-      await syncOrderFinancialsToPlatformScreens({
-        orderCode: order.orderCode,
-        actorName: perms.actorName,
-        actorRoleAr: perms.titleAr,
-        eventTitleAr: `تحديث إجمالي الطلب ${order.orderCode} وفق المراجعة ${newRevEntry.revisionCode}`,
-        eventDescAr: `الإجمالي المعتمد الجديد: ${formatSarMinor(nextApprovedTotal)} (فارق ${formatSarMinor(payload.deltaMinor)}).`,
-      });
-
-      await syncFinanceRevisionTotalToPortal({
-        orderCode: order.orderCode,
-        nextApprovedTotalMinor: nextApprovedTotal,
-        revisionCode: newRevEntry.revisionCode,
-      });
+      await drainSyncOutbox({ ids: syncJobIds });
 
       const workspace = await getPaymentsWorkspace(payload.role);
       return {

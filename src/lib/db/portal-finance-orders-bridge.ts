@@ -458,7 +458,7 @@ export async function syncFinancePaymentDecisionToPortal(params: {
   rejectedAt?: Date | null;
   rejectionReasonAr?: string | null;
   notesAr?: string | null;
-}): Promise<void> {
+}, options: { throwOnError?: boolean } = {}): Promise<void> {
   try {
     const portalOrder = await prisma.portalOrderRecord.findUnique({
       where: { orderCode: params.orderCode },
@@ -637,8 +637,9 @@ export async function syncFinancePaymentDecisionToPortal(params: {
         },
       });
     }
-  } catch {
-    // Non-fatal soft bridge sync
+  } catch (err) {
+    // Outbox dispatch (P1) needs the failure to schedule a retry; legacy callers stay soft.
+    if (options.throwOnError) throw err;
   }
 }
 
@@ -650,7 +651,7 @@ export async function syncFinanceRevisionTotalToPortal(params: {
   orderCode: string;
   nextApprovedTotalMinor: number;
   revisionCode: string;
-}): Promise<void> {
+}, options: { throwOnError?: boolean } = {}): Promise<void> {
   try {
     const portalOrder = await prisma.portalOrderRecord.findUnique({
       where: { orderCode: params.orderCode },
@@ -673,8 +674,8 @@ export async function syncFinanceRevisionTotalToPortal(params: {
         latestEventAt: new Date(),
       },
     });
-  } catch {
-    // Non-fatal soft sync
+  } catch (err) {
+    if (options.throwOnError) throw err;
   }
 }
 

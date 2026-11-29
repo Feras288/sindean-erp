@@ -585,59 +585,70 @@ export async function executeDeliveryAction(
           ? new Date(payload.scheduledDispatchAt)
           : new Date(now.getTime() + 4 * 3_600_000);
 
-      await prisma.$transaction(async (tx) => {
-        // Remove any previously CANCELLED permit for same orderCode so unique orderCode succeeds cleanly
-        await tx.deliveryPermitRecord.deleteMany({
-          where: { orderCode, status: "CANCELLED" },
-        });
+      // P1: previously CANCELLED permits are preserved as history; a PostgreSQL partial
+      // unique index guarantees at most ONE active permit per order (even under races).
+      try {
+        await prisma.$transaction(async (tx) => {
+          await tx.deliveryPermitRecord.create({
+            data: {
+              permitCode,
+              idempotencyKey: payload.idempotencyKey?.trim() || null,
+              orderCode,
+              customerName: candidate.customerName,
+              distributorName: candidate.distributorName,
+              billingPartyName: candidate.billingPartyName,
+              city: payload.city?.trim() || candidate.city,
+              siteAddress: payload.siteAddress.trim(),
+              recipientContactName: payload.recipientContactName.trim(),
+              recipientMobile:
+                payload.recipientMobile?.trim() || candidate.recipientMobile,
+              status: "PERMIT_ISSUED",
+              totalDoors: candidate.totalDoors,
+              doorCodesJson:
+                candidate.doorCodes as unknown as Prisma.InputJsonValue,
+              scannedDoorCodesJson: [] as unknown as Prisma.InputJsonValue,
+              approvedTotalHalala: candidate.approvedTotalMinor,
+              confirmedPaidHalalaSnapshot: candidate.netConfirmedPaidMinor,
+              unpaidBalanceHalalaSnapshot: candidate.unpaidBalanceMinor,
+              issuedBy: perms.actorName,
+              issuedByRole: perms.titleAr,
+              issuedAt: now,
+              scheduledDispatchAt: scheduledAt,
+              podPhotoMetadataJson: Prisma.JsonNull,
+              source: "LIVE",
+            },
+          });
 
-        await tx.deliveryPermitRecord.create({
-          data: {
-            permitCode,
-            idempotencyKey: payload.idempotencyKey?.trim() || null,
-            orderCode,
-            customerName: candidate.customerName,
-            distributorName: candidate.distributorName,
-            billingPartyName: candidate.billingPartyName,
-            city: payload.city?.trim() || candidate.city,
-            siteAddress: payload.siteAddress.trim(),
-            recipientContactName: payload.recipientContactName.trim(),
-            recipientMobile:
-              payload.recipientMobile?.trim() || candidate.recipientMobile,
-            status: "PERMIT_ISSUED",
-            totalDoors: candidate.totalDoors,
-            doorCodesJson:
-              candidate.doorCodes as unknown as Prisma.InputJsonValue,
-            scannedDoorCodesJson: [] as unknown as Prisma.InputJsonValue,
-            approvedTotalHalala: candidate.approvedTotalMinor,
-            confirmedPaidHalalaSnapshot: candidate.netConfirmedPaidMinor,
-            unpaidBalanceHalalaSnapshot: candidate.unpaidBalanceMinor,
-            issuedBy: perms.actorName,
-            issuedByRole: perms.titleAr,
-            issuedAt: now,
-            scheduledDispatchAt: scheduledAt,
-            podPhotoMetadataJson: Prisma.JsonNull,
-            source: "LIVE",
-          },
+          await tx.deliveryAuditEvent.create({
+            data: {
+              eventId: makeCode("DAUD"),
+              eventType: "PERMIT_ISSUED",
+              permitCode,
+              orderCode,
+              doorCode: null,
+              actorId: perms.actorId,
+              actorName: perms.actorName,
+              actorRole: perms.titleAr,
+              previousState: "ELIGIBLE",
+              nextState: "PERMIT_ISSUED",
+              reasonAr: `إصدار إذن التسليم ${permitCode} للطلب ${orderCode} (${candidate.totalDoors} أبواب) بعد استيفاء بوابة الجاهزية والجودة والسداد الكامل (0.00 ر.س متبقٍ).`,
+              source: "LIVE",
+            },
+          });
         });
-
-        await tx.deliveryAuditEvent.create({
-          data: {
-            eventId: makeCode("DAUD"),
-            eventType: "PERMIT_ISSUED",
-            permitCode,
-            orderCode,
-            doorCode: null,
-            actorId: perms.actorId,
-            actorName: perms.actorName,
-            actorRole: perms.titleAr,
-            previousState: "ELIGIBLE",
-            nextState: "PERMIT_ISSUED",
-            reasonAr: `إصدار إذن التسليم ${permitCode} للطلب ${orderCode} (${candidate.totalDoors} أبواب) بعد استيفاء بوابة الجاهزية والجودة والسداد الكامل (0.00 ر.س متبقٍ).`,
-            source: "LIVE",
-          },
-        });
-      });
+      } catch (err) {
+        if (
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === "P2002"
+        ) {
+          throw new DeliveryServiceError(
+            `تم إصدار إذن تسليم فعّال لهذا الطلب للتو من مستخدم آخر (${orderCode}).`,
+            409,
+            "PERMIT_ALREADY_EXISTS"
+          );
+        }
+        throw err;
+      }
 
       await prisma.factoryActivityLog
         .create({

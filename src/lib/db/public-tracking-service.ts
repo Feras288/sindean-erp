@@ -482,8 +482,10 @@ export async function resolvePublicTrackingByToken(params: {
         },
         orderBy: { doorCode: "asc" },
       }),
-      prisma.deliveryPermitRecord.findUnique({
-        where: { orderCode: snapshot.orderCode },
+      // Latest ACTIVE permit (cancelled permits are kept as history since P1).
+      prisma.deliveryPermitRecord.findFirst({
+        where: { orderCode: snapshot.orderCode, status: { not: "CANCELLED" } },
+        orderBy: { issuedAt: "desc" },
         select: {
           status: true,
           deliveredAt: true,

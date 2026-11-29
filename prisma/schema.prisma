@@ -46,6 +46,24 @@ model User {
   @@index([role])
 }
 
+/// P1 Transactional outbox: cross-screen projection jobs written in the SAME transaction
+/// as the authoritative change, dispatched after commit and retried with backoff.
+model PlatformSyncOutbox {
+  id          String    @id @default(cuid())
+  kind        String    // FINANCE_ORDER_FINANCIALS | FINANCE_PORTAL_DECISION | FINANCE_PORTAL_REVISION_TOTAL
+  payloadJson Json
+  status      String    @default("PENDING") // PENDING | PROCESSING | DONE | FAILED
+  attempts    Int       @default(0)
+  lastError   String?
+  availableAt DateTime  @default(now())
+  lockedAt    DateTime?
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([status, availableAt])
+  @@index([kind, createdAt])
+}
+
 model LoginThrottle {
   key            String    @id
   failedAttempts Int       @default(0)
@@ -1712,7 +1730,10 @@ model DeliveryPermitRecord {
   id                          String    @id @default(cuid())
   permitCode                  String    @unique
   idempotencyKey              String?   @unique
-  orderCode                   String    @unique
+  /// One ACTIVE permit per order is enforced by the partial unique index
+  /// "DeliveryPermitRecord_active_orderCode_key" (WHERE status <> 'CANCELLED', migration 0004);
+  /// cancelled permits are kept as immutable history.
+  orderCode                   String
   customerName                String
   distributorName             String?
   billingPartyName            String
@@ -1757,6 +1778,7 @@ model DeliveryPermitRecord {
   @@index([status])
   @@index([driverId])
   @@index([issuedAt(sort: Desc)])
+  @@index([orderCode])
 }
 
 model DeliveryAuditEvent {

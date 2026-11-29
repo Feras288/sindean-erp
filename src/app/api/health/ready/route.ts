@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
+import { getSyncOutboxBacklog } from "@/lib/db/sync-outbox";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +28,14 @@ export async function GET() {
         { status: 503, headers: NO_STORE }
       );
     }
+    // Operational signal only (counts, no payloads): projection jobs awaiting retry / dead.
+    const outbox = await getSyncOutboxBacklog().catch(() => null);
     return NextResponse.json(
       {
         status: "ready",
         database: "connected",
         migrationsApplied: applied,
+        syncOutbox: outbox,
         latencyMs: Date.now() - startedAt,
       },
       { status: 200, headers: NO_STORE }
