@@ -35,7 +35,6 @@ import {
 import { getDocumentsWorkspace } from "@/lib/db/documents-service";
 import { getOrderReviewBootstrap } from "@/lib/db/order-review-service";
 import { prisma } from "@/lib/db/prisma";
-import { getProductionBoardWorkspace } from "@/lib/db/production-board-service";
 import { computeLockDurationMs } from "@/lib/security/auth-throttle";
 import { resolveTrustedClientIp } from "@/lib/security/client-ip";
 import type { CpqDraft } from "@/domain/cpq/types";
@@ -438,27 +437,29 @@ describe("P0 Wave 3 — independent audit remediation (PostgreSQL)", () => {
   // P0-4 Door optimistic locking
   // ---------------------------------------------------------------------------
   it("P0-4: concurrent door writers — exactly one wins, the stale writer gets 409 instead of overwriting", async () => {
-    // A fresh database (CI) has no board rows until the board is first materialized.
-    await getProductionBoardWorkspace("production_manager");
-    const template = await prisma.productionBoardDoor.findFirstOrThrow({
-      where: { doorCode: "DR-000490" },
-    });
-    const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = template;
-    void _id;
-    void _c;
-    void _u;
+    // Self-contained fixture: never depend on a canonical board row that earlier
+    // suites may have reset or removed (CI runs on a fresh database).
+    await prisma.productionBoardDoor.deleteMany({ where: { doorCode: TEST_DOOR } });
     await prisma.productionBoardDoor.create({
       data: {
-        ...(rest as unknown as Prisma.ProductionBoardDoorUncheckedCreateInput),
         doorCode: TEST_DOOR,
         orderCode: "ORD-2026-P0W3",
+        lineId: "LINE-P0W3-1",
+        customerName: "اختبار P0-4",
+        modelCode: "FLAT",
+        colorCode: "snow_white",
+        colorNameAr: "أبيض ثلجي",
+        widthMm: 900,
+        heightMm: 2100,
+        locationKind: "interstation_queue",
+        locationStation: "AUTO_LINE",
         version: 1,
         source: "SEEDED",
-        currentOperationJson: rest.currentOperationJson ?? Prisma.JsonNull,
-        activeStopJson: rest.activeStopJson ?? Prisma.JsonNull,
-        activeReworkJson: rest.activeReworkJson ?? Prisma.JsonNull,
-        eventsJson: rest.eventsJson ?? [],
-        qualityRecordsJson: rest.qualityRecordsJson ?? [],
+        currentOperationJson: Prisma.JsonNull,
+        activeStopJson: Prisma.JsonNull,
+        activeReworkJson: Prisma.JsonNull,
+        eventsJson: [],
+        qualityRecordsJson: [],
       },
     });
 
